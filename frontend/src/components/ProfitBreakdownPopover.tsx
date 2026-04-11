@@ -115,10 +115,20 @@ export default function ProfitBreakdownPopover({
 
             {/* Required Items */}
             {unitItemsCost > 0 && (
-              <div className="flex justify-between text-red-400">
-                <span>− Required Items{multiUnit ? ` (÷${qty})` : ''}</span>
-                <span className="ml-2 flex-shrink-0">{fmtIsk(unitItemsCost)}</span>
-              </div>
+              <>
+                <div className="flex justify-between text-red-400">
+                  <span>− Required Items{multiUnit ? ` (÷${qty})` : ''}</span>
+                  <span className="ml-2 flex-shrink-0">{fmtIsk(unitItemsCost)}</span>
+                </div>
+                {offer.requiredItems.map((item) =>
+                  item.totalCost !== null ? (
+                    <div key={item.typeId} className="flex justify-between text-gray-500 pl-3">
+                      <span className="truncate">{item.typeName} ×{fmtNum(item.quantity)}</span>
+                      <span className="ml-2 flex-shrink-0 shrink-0">{fmtIsk(item.totalCost)}</span>
+                    </div>
+                  ) : null
+                )}
+              </>
             )}
 
             {/* ISK Fee */}
