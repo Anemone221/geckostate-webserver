@@ -57,10 +57,28 @@ export default function Plans() {
       return stored ? new Set(JSON.parse(stored) as string[]) : new Set();
     } catch { return new Set(); }
   });
+  const [collapsedCorps, setCollapsedCorps] = useState<Set<number>>(() => {
+    try {
+      const stored = localStorage.getItem('plans-collapsedCorps');
+      return stored ? new Set(JSON.parse(stored) as number[]) : new Set();
+    } catch { return new Set(); }
+  });
+  const [excludedCorps, setExcludedCorps] = useState<Set<number>>(() => {
+    try {
+      const stored = localStorage.getItem('plans-excludedCorps');
+      return stored ? new Set(JSON.parse(stored) as number[]) : new Set();
+    } catch { return new Set(); }
+  });
 
   useEffect(() => {
     localStorage.setItem('plans-excludedOffers', JSON.stringify([...excludedOffers]));
   }, [excludedOffers]);
+  useEffect(() => {
+    localStorage.setItem('plans-collapsedCorps', JSON.stringify([...collapsedCorps]));
+  }, [collapsedCorps]);
+  useEffect(() => {
+    localStorage.setItem('plans-excludedCorps', JSON.stringify([...excludedCorps]));
+  }, [excludedCorps]);
 
   // Unique corp IDs present in the plan list
   const corpIds = useMemo(
@@ -103,6 +121,35 @@ export default function Plans() {
     });
   }, [plans, offersByCorp, rateMap]);
 
+  // ─── Corp grouping ───────────────────────────────────────────────────────
+
+  const rowsByCorp = useMemo(() => {
+    const map = new Map<number, { corpName: string; rows: PlanRow[] }>();
+    for (const r of rows) {
+      if (!map.has(r.corporationId)) {
+        map.set(r.corporationId, { corpName: r.corporationName, rows: [] });
+      }
+      map.get(r.corporationId)!.rows.push(r);
+    }
+    return map;
+  }, [rows]);
+
+  const toggleCorp = useCallback((corpId: number) => {
+    setExcludedCorps((prev) => {
+      const next = new Set(prev);
+      if (next.has(corpId)) next.delete(corpId); else next.add(corpId);
+      return next;
+    });
+  }, []);
+
+  const toggleCollapse = useCallback((corpId: number) => {
+    setCollapsedCorps((prev) => {
+      const next = new Set(prev);
+      if (next.has(corpId)) next.delete(corpId); else next.add(corpId);
+      return next;
+    });
+  }, []);
+
   // ─── Multi-buy selection ─────────────────────────────────────────────────
   // By default all offers are included. Users can uncheck rows to exclude
   // them from the Required Materials aggregation and Copy Multi-Buy.
@@ -118,20 +165,13 @@ export default function Plans() {
     });
   }, []);
 
-  const allSelected = excludedOffers.size === 0;
-  const noneSelected = rows.length > 0 && excludedOffers.size === rows.length;
-
-  const toggleAll = useCallback(() => {
-    if (allSelected) {
-      setExcludedOffers(new Set(rows.map(offerKey)));
-    } else {
-      setExcludedOffers(new Set());
-    }
-  }, [allSelected, rows]);
+  const allSelected = excludedOffers.size === 0 && excludedCorps.size === 0;
 
   const selectedRows = useMemo(
-    () => rows.filter((r) => !excludedOffers.has(offerKey(r))),
-    [rows, excludedOffers],
+    () => rows.filter((r) =>
+      !excludedCorps.has(r.corporationId) && !excludedOffers.has(offerKey(r))
+    ),
+    [rows, excludedCorps, excludedOffers],
   );
 
   // ─── Required materials ───────────────────────────────────────────────────
@@ -342,16 +382,7 @@ export default function Plans() {
   const columns: ColumnDef<PlanRow>[] = [
     {
       id: 'multiBuySelect',
-      header: () => (
-        <input
-          type="checkbox"
-          checked={allSelected}
-          ref={(el) => { if (el) el.indeterminate = !allSelected && !noneSelected; }}
-          onChange={toggleAll}
-          title="Select/deselect all for Multi-Buy"
-          className="accent-indigo-500"
-        />
-      ),
+      header: '',
       enableSorting: false,
       cell: ({ row }) => {
         const key = offerKey(row.original);
@@ -361,19 +392,10 @@ export default function Plans() {
             checked={!excludedOffers.has(key)}
             onChange={() => toggleOffer(key)}
             className="accent-indigo-500"
+            title="Include/exclude from totals"
           />
         );
       },
-    },
-    {
-      accessorKey: 'corporationName',
-      header: () => <ColHeader
-        label="Corp"
-        tip="The NPC corporation whose LP store this offer belongs to. LP earned from one corporation can only be spent at that corporation's store — pools don't mix."
-      />,
-      cell: ({ getValue }) => (
-        <span className="text-gray-300 text-xs">{getValue<string>()}</span>
-      ),
     },
     {
       accessorKey: 'typeName',
@@ -615,13 +637,75 @@ export default function Plans() {
         </div>
       )}
 
-      <DataTable
-        columns={columns}
-        data={rows}
-        isLoading={plansLoading}
-        searchable
-        onRowHover={setHoveredRow}
-      />
+      {/* Corp-grouped offer sections */}
+      {plansLoading ? (
+        <div className="flex justify-center py-8 text-gray-500 text-sm">Loading…</div>
+      ) : (
+        [...rowsByCorp.entries()].map(([corpId, { corpName, rows: corpRows }]) => {
+          const isCollapsed = collapsedCorps.has(corpId);
+          const isExcluded  = excludedCorps.has(corpId);
+
+          // Corp-level summary from selected (non-excluded) offers
+          const corpActiveRows = corpRows.filter(
+            (r) => !isExcluded && !excludedOffers.has(offerKey(r)),
+          );
+          const corpNetProfit = corpActiveRows.reduce((s, r) => {
+            const key = `${r.corporationId}-${r.offerId}`;
+            const wp = walkedTrueProfitMap.get(key);
+            const wr = r.proj.weeklyRedemptions;
+            return s + (wp != null && wr != null ? wp * wr : r.proj.weeklyNetProfit ?? 0);
+          }, 0);
+          const corpCapital = corpActiveRows.reduce((s, r) => {
+            const key = `${r.corporationId}-${r.offerId}`;
+            return s + (walkedCapitalMap.get(key) ?? r.proj.weeklyCapitalNeeded ?? 0);
+          }, 0);
+
+          return (
+            <div key={corpId} className="mb-4">
+              {/* ── Corp header bar ── */}
+              <div
+                className="flex items-center gap-3 px-3 py-2 bg-gray-800 border border-gray-700 rounded-t cursor-pointer select-none"
+                onClick={() => toggleCollapse(corpId)}
+              >
+                <input
+                  type="checkbox"
+                  checked={!isExcluded}
+                  onChange={(e) => { e.stopPropagation(); toggleCorp(corpId); }}
+                  className="accent-indigo-500"
+                  title={isExcluded ? 'Include in totals' : 'Exclude from totals'}
+                />
+                <span className="text-gray-400 text-xs">{isCollapsed ? '▶' : '▼'}</span>
+                <span className="text-white font-medium">{corpName}</span>
+                <span className="text-gray-500 text-xs">
+                  ({corpRows.length} offer{corpRows.length !== 1 ? 's' : ''})
+                </span>
+                <div className="ml-auto flex gap-6 text-xs">
+                  <span className="text-gray-500">
+                    Capital/wk: <span className="text-gray-300">{fmtIsk(corpCapital)}</span>
+                  </span>
+                  <span className="text-gray-500">
+                    Net/wk:{' '}
+                    <span className={corpNetProfit >= 0 ? 'text-green-400' : 'text-red-400'}>
+                      {fmtIsk(corpNetProfit)}
+                    </span>
+                  </span>
+                </div>
+              </div>
+
+              {/* ── Offer rows (collapsed = hidden) ── */}
+              {!isCollapsed && (
+                <div className={`border border-t-0 border-gray-700 rounded-b overflow-hidden ${isExcluded ? 'opacity-50' : ''}`}>
+                  <DataTable
+                    columns={columns}
+                    data={corpRows}
+                    onRowHover={setHoveredRow}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })
+      )}
 
       {/* 30-day cost breakdown chart for the currently hovered row */}
       {hoveredRow?.offer && (
