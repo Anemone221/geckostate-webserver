@@ -681,7 +681,7 @@ export default function Doing() {
                   <DataTable
                     columns={columns}
                     data={corpRows}
-                    onRowHover={setHoveredRow}
+                    onRowHover={(row: DoingRow | null) => { if (row) setHoveredRow(row); }}
                   />
                 </div>
               )}
@@ -693,9 +693,19 @@ export default function Doing() {
       {/* 30-day cost breakdown chart for the currently hovered row */}
       {hoveredRow?.offer && (
         <div className="mt-4 bg-gray-800 rounded border border-gray-700 p-4">
-          <p className="text-xs text-gray-400 mb-2">
-            30-Day Cost Breakdown — {hoveredRow.typeName}
-          </p>
+          <div className="flex items-center justify-between mb-2">
+            <p className="text-xs text-gray-400">
+              30-Day Cost Breakdown — {hoveredRow.typeName}
+            </p>
+            <button
+              type="button"
+              onClick={() => setHoveredRow(null)}
+              className="text-gray-500 hover:text-gray-200 text-xs px-2 py-0.5 rounded hover:bg-gray-700"
+              aria-label="Close chart"
+            >
+              ✕
+            </button>
+          </div>
           <CostBreakdownChart
             corporationId={hoveredRow.corporationId}
             offerId={hoveredRow.offerId}
