@@ -29,6 +29,16 @@ export const config = {
   sessionSecret: required('SESSION_SECRET'),
   frontendUrl: optional('FRONTEND_URL', 'http://localhost:5173'),
 
+  // How many reverse proxies sit in front of this server (Express "trust proxy").
+  //   0 = none (direct LAN access) — default, safe
+  //   1 = one proxy, e.g. a Cloudflare tunnel (cloudflared) or nginx
+  // When set, Express trusts X-Forwarded-For / X-Forwarded-Proto from that many
+  // hops, so it sees the real client IP (for rate limiting) and knows the
+  // original request was HTTPS (so session cookies get the Secure flag).
+  // Never set this higher than the real number of proxies — clients could then
+  // spoof their IP by sending a fake X-Forwarded-For header.
+  trustProxy: parseInt(optional('TRUST_PROXY', '0'), 10),
+
   // MongoDB connection string
   mongoUri: optional('MONGO_URI', 'mongodb://localhost:27017/geckostate'),
 

@@ -23,6 +23,7 @@
 
 import mongoose from 'mongoose';
 import { config } from '../config';
+import { redactMongoUri } from '../utils/redact';
 import { importSde } from '../services/sde.service';
 
 async function main(): Promise<void> {
@@ -30,7 +31,7 @@ async function main(): Promise<void> {
   console.log('  EVE SDE Import');
   console.log('========================================\n');
 
-  console.log(`Connecting to MongoDB: ${config.mongoUri}`);
+  console.log(`Connecting to MongoDB: ${redactMongoUri(config.mongoUri)}`);
   await mongoose.connect(config.mongoUri);
   console.log('Connected.\n');
 

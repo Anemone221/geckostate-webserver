@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Layout from './components/Layout';
 import LPAnalysis from './pages/LPAnalysis';
 import Plans from './pages/Plans';
@@ -8,13 +8,20 @@ import Settings from './pages/Settings';
 import MarketHistory from './pages/MarketHistory';
 import CorpTrading from './pages/CorpTrading';
 
+// Redirects / → /lp while keeping the query string, so things like
+// ?authError=denied (set by the login callback) survive the redirect.
+function RedirectToLp() {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: '/lp', search }} replace />;
+}
+
 export default function App() {
   return (
     <Routes>
       {/* Layout wraps all pages with the sidebar + header */}
       <Route path="/" element={<Layout />}>
         {/* Default: redirect to LP Analysis */}
-        <Route index element={<Navigate to="/lp" replace />} />
+        <Route index element={<RedirectToLp />} />
 
         {/* LP Analysis — corp picker at /lp, offer table at /lp/:corporationId */}
         <Route path="lp" element={<LPAnalysis />} />

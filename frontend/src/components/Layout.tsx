@@ -1,6 +1,15 @@
 import { useState } from 'react';
-import { Outlet, NavLink } from 'react-router-dom';
+import { Outlet, NavLink, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+
+// Human-readable messages for ?authError=<reason>, set by the backend's
+// /api/auth/callback when an EVE SSO login fails.
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  denied:        'Login was cancelled on the EVE SSO page.',
+  invalid_state: 'Login session expired or was invalid. Please try again.',
+  missing_code:  'EVE SSO did not return an authorization code. Please try again.',
+  failed:        'Login failed while talking to EVE SSO. Please try again in a moment.',
+};
 
 const navItems = [
   { to: '/lp',            label: 'LP Analysis' },
@@ -20,6 +29,20 @@ export default function Layout() {
 
   // Controls whether the character list dropdown is open
   const [charMenuOpen, setCharMenuOpen] = useState(false);
+
+  // Login error passed back from the backend as ?authError=<reason>
+  const [searchParams, setSearchParams] = useSearchParams();
+  const authError = searchParams.get('authError');
+  const authErrorMessage = authError
+    ? AUTH_ERROR_MESSAGES[authError] ?? 'Login failed. Please try again.'
+    : null;
+
+  const dismissAuthError = () => {
+    // Remove the param from the URL so the banner doesn't come back on refresh
+    const next = new URLSearchParams(searchParams);
+    next.delete('authError');
+    setSearchParams(next, { replace: true });
+  };
 
   const otherCharacters = characters.filter(
     (c) => c.characterId !== character?.characterId,
@@ -153,6 +176,17 @@ export default function Layout() {
 
       {/* Main content area */}
       <main className="flex-1 overflow-auto bg-gray-900 p-6">
+        {authErrorMessage && (
+          <div className="mb-4 flex items-center justify-between gap-4 rounded border border-red-700 bg-red-900/40 px-4 py-2 text-sm text-red-200">
+            <span>{authErrorMessage}</span>
+            <button
+              onClick={dismissAuthError}
+              className="text-red-300 hover:text-white text-xs"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         <Outlet />
       </main>
     </div>

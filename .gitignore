@@ -7,7 +7,10 @@ frontend/node_modules/
 dist/
 backend/dist/
 frontend/dist/
-backend/public/          # production frontend build (vite build output)
+# Production frontend build (vite build output).
+# Note: Git only treats # as a comment at the START of a line — a trailing
+# "# comment" becomes part of the pattern and silently breaks it.
+backend/public/
 
 # Environment variables — NEVER commit these, they contain secrets
 .env

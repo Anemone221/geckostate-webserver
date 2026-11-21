@@ -14,10 +14,12 @@
 import mongoose from 'mongoose';
 import { config } from './config';
 import { createApp } from './app';
+import { redactMongoUri } from './utils/redact';
 import { AppMeta } from './models/app-meta.model';
 import { startMarketSyncJob } from './jobs/market-sync.job';
 import { startHistorySyncJob } from './jobs/history-sync.job';
 import { startCorpTradingSyncJob } from './jobs/corp-trading-sync.job';
+import { startLpOffersSyncJob } from './jobs/lp-offers-sync.job';
 
 // ─── Timestamped console output ──────────────────────────────────────────────
 // Patches console.log/error/warn to prepend an ISO timestamp so every log line
@@ -35,7 +37,8 @@ console.warn  = (...args: unknown[]) => origWarn(ts(), ...args);
 
 async function start(): Promise<void> {
   // --- Connect to MongoDB ---
-  console.log(`[DB] Connecting to MongoDB at ${config.mongoUri}...`);
+  // Mask the password (mongodb://user:PASSWORD@host) so it never lands in logs
+  console.log(`[DB] Connecting to MongoDB at ${redactMongoUri(config.mongoUri)}...`);
 
   try {
     await mongoose.connect(config.mongoUri);
@@ -85,6 +88,7 @@ async function start(): Promise<void> {
   startMarketSyncJob();
   startHistorySyncJob();
   startCorpTradingSyncJob();
+  startLpOffersSyncJob();
 
   // --- Graceful shutdown ---
   // When Docker stops the container, it sends SIGTERM.

@@ -1,31 +1,32 @@
 // AuthContext.tsx
 // Provides authentication state to the entire app.
 //
-// On mount, fetches GET /api/auth/me and GET /api/auth/characters to check
-// the active session and load all characters on the account.
+// The data itself comes from React Query hooks in api/auth.ts:
+//   useMe()          — GET /api/auth/me          (active character, or null)
+//   useCharacters()  — GET /api/auth/characters  (all characters on the account)
+// This context just wraps them in a simple useAuth() API.
 //
 // Provides actions:
 //   login()              — navigates to /api/auth/login (starts SSO flow)
-//   logout()             — POSTs to /api/auth/logout, clears local state
+//   logout()             — POSTs to /api/auth/logout, clears cached data
 //   addCharacter()       — same as login(), but adds a new character to the existing account
 //   switchCharacter(id)  — PUTs to /api/auth/switch/:id, switches active character
 
 import {
   createContext,
   useContext,
-  useState,
-  useEffect,
   useCallback,
   type ReactNode,
 } from 'react';
-
-interface Character {
-  characterId:   number;
-  characterName: string;
-  corporationId?: number;
-  scopes?:       string[];
-  active?:       boolean;
-}
+import { useQueryClient, type Query } from '@tanstack/react-query';
+import {
+  useMe,
+  useCharacters,
+  useSwitchCharacterMutation,
+  useLogoutMutation,
+  AUTH_KEYS,
+  type Character,
+} from '../api/auth';
 
 interface AuthContextValue {
   /** The active logged-in character, or null if not authenticated */
@@ -46,60 +47,26 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+/** True for every query that is NOT an auth query (i.e. per-character data). */
+const isNotAuthQuery = (q: Query) => q.queryKey[0] !== 'auth';
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [character, setCharacter] = useState<Character | null>(null);
-  const [characters, setCharacters] = useState<Character[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  // React Query's cache holds per-character data (settings/taxes, LP analysis,
+  // corp trading...). Query keys don't include the character ID, so whenever the
+  // active character changes we must drop that data — otherwise pages keep
+  // showing the previous character's numbers until they go stale (5 min).
+  const queryClient = useQueryClient();
 
-  // Fetch the character list for the current account
-  const fetchCharacters = useCallback(async () => {
-    try {
-      const res = await fetch('/api/auth/characters', { credentials: 'include' });
-      if (res.ok) {
-        const data = await res.json();
-        setCharacters(data);
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
+  const meQuery = useMe();
+  const character = meQuery.data ?? null;
+  const charactersQuery = useCharacters(character !== null);
 
-  // Check if we have an active session on mount
-  useEffect(() => {
-    (async () => {
-      try {
-        const res = await fetch('/api/auth/me', { credentials: 'include' });
-        if (res.ok) {
-          const data = await res.json();
-          setCharacter(data);
-          // Also fetch all characters on this account
-          await fetchCharacters();
-        }
-        // 401 = not logged in, which is fine — character stays null
-      } catch {
-        // Network error — character stays null
-      } finally {
-        setIsLoading(false);
-      }
-    })();
-  }, [fetchCharacters]);
+  const switchMutation = useSwitchCharacterMutation();
+  const logoutMutation = useLogoutMutation();
 
   const login = useCallback(() => {
     // Navigate the full page to the backend login route, which redirects to CCP
     window.location.href = '/api/auth/login';
-  }, []);
-
-  const logout = useCallback(async () => {
-    try {
-      await fetch('/api/auth/logout', {
-        method:      'POST',
-        credentials: 'include',
-      });
-    } catch {
-      // Even if the request fails, clear local state
-    }
-    setCharacter(null);
-    setCharacters([]);
   }, []);
 
   const addCharacter = useCallback(() => {
@@ -108,30 +75,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.location.href = '/api/auth/login';
   }, []);
 
+  const logout = useCallback(async () => {
+    try {
+      await logoutMutation.mutateAsync();
+    } catch {
+      // Even if the request fails, clear local state
+    }
+    // Drop all per-character data, then mark the user as logged out.
+    // (The auth queries are updated in place rather than removed, so the
+    // components watching them re-render immediately.)
+    queryClient.removeQueries({ predicate: isNotAuthQuery });
+    queryClient.setQueryData(AUTH_KEYS.me, null);
+    queryClient.setQueryData(AUTH_KEYS.characters, []);
+  }, [logoutMutation, queryClient]);
+
   const switchCharacter = useCallback(async (targetId: number) => {
     try {
-      const res = await fetch(`/api/auth/switch/${targetId}`, {
-        method:      'PUT',
-        credentials: 'include',
-      });
-      if (res.ok) {
-        // Refetch /me to get the new active character
-        const meRes = await fetch('/api/auth/me', { credentials: 'include' });
-        if (meRes.ok) {
-          const data = await meRes.json();
-          setCharacter(data);
-        }
-        // Update the characters list (active flags changed)
-        await fetchCharacters();
-      }
+      await switchMutation.mutateAsync(targetId);
     } catch {
-      // ignore
+      return; // switch failed — keep everything as it was
     }
-  }, [fetchCharacters]);
+    // Refetch who's active (+ the active flags on the character list)...
+    await queryClient.invalidateQueries({ queryKey: ['auth'] });
+    // ...and throw away the old character's data, refetching what's on screen.
+    // resetQueries (unlike invalidateQueries) clears the data immediately, so
+    // stale numbers are never shown while refetching.
+    await queryClient.resetQueries({ predicate: isNotAuthQuery });
+  }, [switchMutation, queryClient]);
 
   return (
     <AuthContext.Provider value={{
-      character, characters, isLoading,
+      character,
+      characters: charactersQuery.data ?? [],
+      isLoading:  meQuery.isPending,
       login, logout, addCharacter, switchCharacter,
     }}>
       {children}

@@ -33,7 +33,7 @@ geckostate-webserver/
 │   │   ├── middleware/      # Auth + error handler
 │   │   ├── utils/           # Input validation helpers
 │   │   ├── config/          # Environment config loader
-│   │   ├── tests/           # Vitest test suite (143 tests)
+│   │   ├── tests/           # Vitest test suite (162 tests)
 │   │   ├── app.ts           # Express app setup (middleware + routes)
 │   │   └── server.ts        # Entry point (DB connect, start server, start crons)
 │   ├── Dockerfile
@@ -139,8 +139,12 @@ The Vite dev server proxies `/api/*` requests to the backend, so no CORS issues 
 For production, the entire stack runs in Docker:
 
 ```bash
-# Set required env vars
-export MONGO_PASSWORD=your_strong_password_here
+# Compose reads ${MONGO_PASSWORD} from your shell or from a .env file next to
+# docker-compose.yml (NOT from backend/.env). Easiest: create <repo root>/.env with
+#   MONGO_PASSWORD=your_strong_password_here
+# or set it for this shell only:
+export MONGO_PASSWORD=your_strong_password_here          # bash
+# $env:MONGO_PASSWORD = "your_strong_password_here"      # PowerShell
 
 # Build and start everything
 docker compose up -d --build
@@ -154,7 +158,7 @@ The frontend is compiled during the Docker build and served as static files by E
 
 ## Running Tests
 
-The backend has 143 tests using Vitest + Supertest + an in-memory MongoDB server. No Docker or external database needed.
+The backend has 162 tests using Vitest + Supertest + an in-memory MongoDB server. No Docker or external database needed.
 
 ```bash
 cd backend

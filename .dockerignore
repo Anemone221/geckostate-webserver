@@ -1,0 +1,26 @@
+# Files Docker should NOT send to the build (the build context is the repo root).
+# Keeps the build fast and — most importantly — keeps secrets out of the image.
+
+# Secrets — never bake these into an image (they're loaded at runtime via env_file)
+**/.env
+**/.env.*
+!**/.env.example
+
+# Dependencies — installed fresh inside the image for Linux.
+# (Copying Windows node_modules in would overwrite them with the wrong binaries.)
+**/node_modules
+
+# Build outputs — rebuilt inside the image
+**/dist
+backend/public
+
+# Large downloaded data (mounted as a volume at runtime instead)
+backend/data
+
+# Repo / editor / misc
+.git
+.claude
+.vscode
+docs
+**/*.log
+**/*bak

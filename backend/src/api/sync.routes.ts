@@ -6,8 +6,14 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { syncMarketOrders, syncLpOffers } from '../services/esi.service';
 import { config } from '../config';
+import { requireAuth } from '../middleware/auth.middleware';
 
 const router = Router();
+
+// Syncs are expensive (a full Jita order sync is hundreds of ESI requests), so
+// only logged-in users may trigger them. Without this, anyone who can reach the
+// server could hammer ESI on our behalf and burn our error-limit budget.
+router.use(requireAuth);
 
 // POST /api/sync/market
 // Triggers a full market order sync for the primary region.

@@ -13,6 +13,23 @@ export const HISTORY_BATCH_SIZE = 1000;
 /** Number of NPC corporations to sync LP offers for concurrently. */
 export const LP_SYNC_BATCH_SIZE = 10;
 
+// ─── ESI request limits ──────────────────────────────────────────────────────
+
+/** Max ESI page requests in flight at once when fetching X-Pages endpoints. */
+export const ESI_PAGE_CONCURRENCY = 10;
+
+/**
+ * ESI allows ~100 errors per rolling window before blocking us (HTTP 420).
+ * When fewer than this many remain, new requests pause until the window resets.
+ */
+export const ESI_ERROR_LIMIT_THRESHOLD = 20;
+
+/** How many times to retry a request that got 420 (error-limited) or 429 (rate-limited). */
+export const ESI_MAX_RETRIES = 2;
+
+/** Never wait longer than this for a single retry (keeps cron jobs from stalling for ages). */
+export const ESI_MAX_RETRY_WAIT_MS = 5 * 60 * 1000;
+
 // ─── ESI scopes ──────────────────────────────────────────────────────────────
 
 /** ESI OAuth2 scopes requested during CCP SSO login. */

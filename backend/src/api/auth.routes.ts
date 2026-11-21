@@ -21,14 +21,14 @@
 //   - PUT /api/auth/switch/:id  — switch active character
 //   - POST /api/auth/logout     — destroy session
 
-import { Router, Request, Response } from 'express';
-import axios from 'axios';
+import { Router, Request, Response, NextFunction } from 'express';
 import {
   generateState,
   getAuthorizationUrl,
   exchangeCode,
   verifyAndDecodeToken,
 } from '../services/sso.service';
+import { esiGet } from '../services/esi.service';
 import { Account } from '../models/account.model';
 import { Character } from '../models/character.model';
 import { Settings } from '../models/settings.model';
@@ -125,18 +125,31 @@ router.get('/login', (req: Request, res: Response) => {
  * GET /api/auth/callback
  * CCP redirects the user here after they authorize (or deny) the app.
  * Handles account creation, character linking, and data migration.
+ *
+ * This route is visited by the *browser* (not by fetch), so on failure we
+ * redirect back to the frontend with ?authError=<reason> instead of returning
+ * JSON — otherwise the user would be stranded on a raw JSON error page.
+ * The frontend's Layout reads authError and shows a banner.
  */
 router.get('/callback', async (req: Request, res: Response) => {
+  const failLogin = (reason: string) =>
+    res.redirect(`${config.frontendUrl}/?authError=${encodeURIComponent(reason)}`);
+
   try {
-    const { code, state } = req.query;
+    const { code, state, error } = req.query;
+
+    // The user clicked "Cancel" on CCP's page (CCP sends ?error=access_denied)
+    if (error) {
+      return failLogin('denied');
+    }
 
     // Verify the state parameter matches what we stored (CSRF protection)
     if (!state || state !== req.session.oauthState) {
-      return res.status(400).json({ error: 'Invalid or missing state parameter' });
+      return failLogin('invalid_state');
     }
 
     if (!code || typeof code !== 'string') {
-      return res.status(400).json({ error: 'Missing authorization code' });
+      return failLogin('missing_code');
     }
 
     // Exchange the authorization code for tokens
@@ -168,15 +181,9 @@ router.get('/callback', async (req: Request, res: Response) => {
     // This is a public call (no auth needed) that tells us which corp the character is in.
     let corpId = 0;
     try {
-      const charInfo = await axios.get<{ corporation_id: number }>(
-        `https://esi.evetech.net/latest/characters/${characterId}/`,
-        {
-          params: { datasource: 'tranquility' },
-          headers: { 'User-Agent': config.esi.userAgent },
-          timeout: 10_000,
-        }
-      );
-      corpId = charInfo.data.corporation_id;
+      // Goes through esi.service so it gets caching + error-limit protection
+      const charInfo = await esiGet<{ corporation_id: number }>(`/characters/${characterId}/`);
+      corpId = charInfo.corporation_id;
     } catch (err) {
       // Non-fatal — we can still log in, just won't have corp ID yet
       console.warn('[Auth] Failed to fetch corporation ID from ESI:', err instanceof Error ? err.message : err);
@@ -219,20 +226,34 @@ router.get('/callback', async (req: Request, res: Response) => {
       await Settings.create({ characterId });
     }
 
-    // Set session
+    // Issue a brand-new session ID now that the user is authenticated.
+    // This prevents "session fixation": if an attacker managed to plant a known
+    // session cookie in the victim's browser before login, that old ID becomes
+    // worthless the moment login succeeds. (accountId was already read into a
+    // local variable above, so nothing we need is lost.)
+    await new Promise<void>((resolve, reject) =>
+      req.session.regenerate((err) => (err ? reject(err) : resolve())),
+    );
+
+    // Set session (oauthState is gone — regenerate starts from an empty session)
     req.session.characterId = characterId;
     req.session.accountId = accountId;
-    delete req.session.oauthState;
 
     // Migrate any legacy global data to this account/character
     await migrateGlobalData(accountId, characterId);
+
+    // Persist the new session before redirecting, so the browser's very next
+    // request (the frontend calling /api/auth/me) is guaranteed to find it.
+    await new Promise<void>((resolve, reject) =>
+      req.session.save((err) => (err ? reject(err) : resolve())),
+    );
 
     // Redirect to the frontend app
     const frontendUrl = config.frontendUrl;
     res.redirect(frontendUrl);
   } catch (err) {
     console.error('[Auth] Callback error:', err instanceof Error ? err.message : err);
-    res.status(500).json({ error: 'Authentication failed' });
+    failLogin('failed');
   }
 });
 
@@ -254,84 +275,101 @@ router.post('/logout', (req: Request, res: Response) => {
 /**
  * GET /api/auth/me
  * Returns the currently logged-in character's info, or 401 if not authenticated.
+ *
+ * Note on error handling: Express 4 does NOT catch errors thrown inside async
+ * handlers — the request would just hang. So every async route wraps its body
+ * in try/catch and forwards errors to the global errorHandler via next(err).
  */
-router.get('/me', async (req: Request, res: Response) => {
-  if (!req.session.characterId) {
-    return res.status(401).json({ error: 'Not authenticated' });
+router.get('/me', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.session.characterId) {
+      return res.status(401).json({ error: 'Not authenticated' });
+    }
+
+    const character = await Character.findOne(
+      { characterId: req.session.characterId },
+      { characterId: 1, characterName: 1, corporationId: 1, accountId: 1, scopes: 1, _id: 0 },
+    );
+
+    if (!character || !character.accountId) {
+      // Character missing or legacy character without an account — force re-login
+      return res.status(401).json({ error: 'Not authenticated' });
+    }
+
+    res.json({
+      characterId:   character.characterId,
+      characterName: character.characterName,
+      corporationId: character.corporationId || 0,
+      accountId:     character.accountId.toString(),
+      scopes:        character.scopes || [],
+    });
+  } catch (err) {
+    next(err);
   }
-
-  const character = await Character.findOne(
-    { characterId: req.session.characterId },
-    { characterId: 1, characterName: 1, corporationId: 1, accountId: 1, scopes: 1, _id: 0 },
-  );
-
-  if (!character || !character.accountId) {
-    // Character missing or legacy character without an account — force re-login
-    return res.status(401).json({ error: 'Not authenticated' });
-  }
-
-  res.json({
-    characterId:   character.characterId,
-    characterName: character.characterName,
-    corporationId: character.corporationId || 0,
-    accountId:     character.accountId.toString(),
-    scopes:        character.scopes || [],
-  });
 });
 
 /**
  * GET /api/auth/characters
  * Returns all characters on the current account.
  */
-router.get('/characters', async (req: Request, res: Response) => {
-  if (!req.session.accountId) {
-    return res.status(401).json({ error: 'Not authenticated' });
+router.get('/characters', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.session.accountId) {
+      return res.status(401).json({ error: 'Not authenticated' });
+    }
+
+    const characters = await Character.find(
+      { accountId: req.session.accountId },
+      { characterId: 1, characterName: 1, _id: 0 },
+    ).lean();
+
+    const activeId = req.session.characterId;
+    const result = characters.map((c) => ({
+      characterId:   c.characterId,
+      characterName: c.characterName,
+      active:        c.characterId === activeId,
+    }));
+
+    res.json(result);
+  } catch (err) {
+    next(err);
   }
-
-  const characters = await Character.find(
-    { accountId: req.session.accountId },
-    { characterId: 1, characterName: 1, _id: 0 },
-  ).lean();
-
-  const activeId = req.session.characterId;
-  const result = characters.map((c) => ({
-    characterId:   c.characterId,
-    characterName: c.characterName,
-    active:        c.characterId === activeId,
-  }));
-
-  res.json(result);
 });
 
 /**
  * PUT /api/auth/switch/:characterId
  * Switch the active character (must belong to the same account).
  */
-router.put('/switch/:characterId', async (req: Request, res: Response) => {
-  if (!req.session.accountId) {
-    return res.status(401).json({ error: 'Not authenticated' });
+router.put('/switch/:characterId', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.session.accountId) {
+      return res.status(401).json({ error: 'Not authenticated' });
+    }
+
+    // Throws AppError(400) for non-numeric IDs — caught below and sent to errorHandler
+    const targetId = parsePositiveInt(req.params['characterId'], 'characterId');
+
+    // Verify this character belongs to the same account
+    const character = await Character.findOne({
+      characterId: targetId,
+      accountId:   req.session.accountId,
+    });
+
+    if (!character) {
+      return res.status(404).json({ error: 'Character not found on this account' });
+    }
+
+    // Ensure the target character has settings
+    const existingSettings = await Settings.findOne({ characterId: targetId });
+    if (!existingSettings) {
+      await Settings.create({ characterId: targetId });
+    }
+
+    req.session.characterId = targetId;
+    res.json({ ok: true, characterId: targetId });
+  } catch (err) {
+    next(err);
   }
-
-  const targetId = parsePositiveInt(req.params['characterId'], 'characterId');
-
-  // Verify this character belongs to the same account
-  const character = await Character.findOne({
-    characterId: targetId,
-    accountId:   req.session.accountId,
-  });
-
-  if (!character) {
-    return res.status(404).json({ error: 'Character not found on this account' });
-  }
-
-  // Ensure the target character has settings
-  const existingSettings = await Settings.findOne({ characterId: targetId });
-  if (!existingSettings) {
-    await Settings.create({ characterId: targetId });
-  }
-
-  req.session.characterId = targetId;
-  res.json({ ok: true, characterId: targetId });
 });
 
 export default router;

@@ -51,15 +51,47 @@ describe('Auth endpoints', () => {
   });
 
   describe('GET /api/auth/callback', () => {
-    it('returns 400 when state parameter is missing', async () => {
+    it('issues a new session ID on successful login (session fixation protection)', async () => {
+      // Pull the connect.sid cookie value out of a Set-Cookie header
+      const sid = (res: request.Response): string | undefined => {
+        const raw = res.headers['set-cookie'] as unknown as string[] | undefined;
+        return raw?.find((c) => c.startsWith('connect.sid='))?.split(';')[0];
+      };
+
+      const agent = request.agent(app);
+      const loginRes = await agent.get('/api/auth/login');
+      const callbackRes = await agent
+        .get('/api/auth/callback')
+        .query({ state: 'test-state-abc123', code: 'auth-code-xyz' });
+
+      const before = sid(loginRes);
+      const after = sid(callbackRes);
+      expect(before).toBeDefined();
+      expect(after).toBeDefined();
+      expect(after).not.toBe(before);
+
+      // And the new session is the one that's logged in
+      const me = await agent.get('/api/auth/me');
+      expect(me.status).toBe(200);
+    });
+
+    it('redirects to frontend with authError when state parameter is missing', async () => {
       const res = await request(app)
         .get('/api/auth/callback')
         .query({ code: 'some-code' });
-      expect(res.status).toBe(400);
-      expect(res.body.error).toContain('state');
+      expect(res.status).toBe(302);
+      expect(res.headers.location).toContain('authError=invalid_state');
     });
 
-    it('returns 400 when code is missing', async () => {
+    it('redirects to frontend with authError=denied when the user cancels on CCP', async () => {
+      const res = await request(app)
+        .get('/api/auth/callback')
+        .query({ error: 'access_denied', state: 'test-state-abc123' });
+      expect(res.status).toBe(302);
+      expect(res.headers.location).toContain('authError=denied');
+    });
+
+    it('redirects to frontend with authError when code is missing', async () => {
       // First get a session with a valid state by hitting /login
       const agent = request.agent(app);
       await agent.get('/api/auth/login');
@@ -68,8 +100,8 @@ describe('Auth endpoints', () => {
       const res = await agent
         .get('/api/auth/callback')
         .query({ state: 'test-state-abc123' });
-      expect(res.status).toBe(400);
-      expect(res.body.error).toContain('code');
+      expect(res.status).toBe(302);
+      expect(res.headers.location).toContain('authError=missing_code');
     });
 
     it('completes login flow and redirects to frontend', async () => {
@@ -86,6 +118,7 @@ describe('Auth endpoints', () => {
       expect(res.status).toBe(302);
       // Should redirect to the frontend URL
       expect(res.headers.location).toContain('localhost');
+      expect(res.headers.location).not.toContain('authError');
 
       // Step 3: Verify we're now logged in
       const meRes = await agent.get('/api/auth/me');
@@ -218,6 +251,16 @@ describe('Auth endpoints', () => {
       // Try to switch to a character ID that doesn't exist
       const res = await agent.put('/api/auth/switch/999999');
       expect(res.status).toBe(404);
+    });
+
+    it('returns 400 (not a hung request) for a non-numeric character ID', async () => {
+      const { agent } = await loginAgent(app);
+
+      // parsePositiveInt throws inside an async handler — before the fix,
+      // Express 4 never caught it and this request hung until timeout.
+      const res = await agent.put('/api/auth/switch/abc');
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/positive integer/);
     });
   });
 });

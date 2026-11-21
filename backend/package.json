@@ -10,6 +10,8 @@
     "start": "node dist/server.js",
     "import:sde": "tsx src/scripts/import-sde.ts",
     "import:history": "tsx src/scripts/import-history.ts",
+    "import:sde:prod": "node dist/scripts/import-sde.js",
+    "import:history:prod": "node dist/scripts/import-history.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"

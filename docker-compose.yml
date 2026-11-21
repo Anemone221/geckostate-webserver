@@ -21,8 +21,10 @@ services:
   # Backend API server
   backend:
     build:
-      context: ./backend
-      dockerfile: Dockerfile
+      # Repo root as context so the multi-stage Dockerfile can build the
+      # frontend too. .dockerignore (at the root) keeps secrets/node_modules out.
+      context: .
+      dockerfile: backend/Dockerfile
     container_name: geckostate-backend
     restart: unless-stopped
     ports:

@@ -11,6 +11,7 @@
 
 import { Character } from '../models/character.model';
 import { refreshAccessToken } from './sso.service';
+import { singleFlight } from '../utils/concurrency';
 
 // Buffer in milliseconds — refresh if token expires within this window.
 // 60 seconds gives us a comfortable margin to complete the ESI call.
@@ -25,7 +26,16 @@ const EXPIRY_BUFFER_MS = 60_000;
  * @returns A valid access token string
  * @throws Error if the character is not found or token refresh fails
  */
-export async function getValidAccessToken(characterId: number): Promise<string> {
+export function getValidAccessToken(characterId: number): Promise<string> {
+  // singleFlight: if several ESI calls for this character ask for a token at
+  // the same moment (e.g. parallel page fetches), only ONE refresh happens and
+  // they all share its result. Without this, two refreshes could race — CCP
+  // rotates the refresh token on use, so the loser would save a token that
+  // has already been replaced.
+  return singleFlight(`token:${characterId}`, () => loadOrRefreshToken(characterId));
+}
+
+async function loadOrRefreshToken(characterId: number): Promise<string> {
   const character = await Character.findOne({ characterId });
   if (!character) {
     throw new Error(`Character ${characterId} not found`);

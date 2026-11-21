@@ -12,13 +12,11 @@
 // All functions require a characterId with valid ESI tokens and the
 // appropriate corporation role (Accountant, Trader, Director, etc.).
 
-import axios from 'axios';
 import { getValidAccessToken } from './token.service';
 import {
   esiAuthGet,
   esiAuthGetPaginated,
 } from './esi.service';
-import { config } from '../config';
 import { CorpOrder } from '../models/corp-order.model';
 import { WalletTransaction } from '../models/wallet-transaction.model';
 import { WalletJournal } from '../models/wallet-journal.model';
@@ -155,12 +153,20 @@ export async function syncCorpOrders(
 // ─── Wallet Transactions Sync ────────────────────────────────────────────────
 
 /**
- * Fetch corporation wallet transactions from ESI using cursor-based pagination.
+ * Fetch corporation wallet transactions from ESI using from_id pagination.
  *
- * First sync: fetches most recent page, then walks backwards with `before` token
- * to collect history (up to 50 pages).
+ * ESI wallet transactions use from_id pagination:
+ *   - No from_id → returns the most recent transactions
+ *   - from_id=N  → returns transactions with id < N (older)
+ * We always fetch the newest page first, then walk backwards.
+ * On incremental syncs, we stop once we reach a transaction_id <= lastSeenId.
  *
- * Subsequent syncs: uses stored `afterToken` to fetch only new/updated records.
+ * Cache compliance: every page goes through esiAuthGet, which respects CCP's
+ * Expires header (~1 hour for this endpoint) and sends ETags. When the cron runs
+ * every 15 min but the cache is still fresh, the newest page comes straight from
+ * memory — no ESI call is made — and since it contains nothing newer than
+ * lastSeenId, the loop stops immediately.
+ *
  * Duplicates are handled by upsert on the unique index.
  */
 export async function syncCorpTransactions(
@@ -178,15 +184,8 @@ export async function syncCorpTransactions(
   const divKey = String(division);
   const lastSeenId = settings?.transactionCursors?.get(divKey) ?? undefined;
 
-  const ESI_BASE = 'https://esi.evetech.net/latest';
   const allTransactions: EsiWalletTransaction[] = [];
   const maxPages = 10;
-
-  // ESI wallet transactions use from_id pagination:
-  //   - No from_id → returns most recent transactions
-  //   - from_id=N  → returns transactions with id < N (older)
-  // We always fetch the newest page first, then walk backwards.
-  // On incremental syncs, we stop when we see a transaction_id <= lastSeenId.
 
   let fromId: number | undefined;
 
@@ -194,24 +193,11 @@ export async function syncCorpTransactions(
     // Delay between pages to stay within ESI's corp-wallet rate limit (300 tokens / 15 min)
     if (page > 0) await new Promise(r => setTimeout(r, 500));
 
-    const params: Record<string, unknown> = { datasource: 'tranquility' };
+    const params: Record<string, unknown> = {};
     if (fromId) params['from_id'] = fromId;
 
-    const response = await axios.get<EsiWalletTransaction[]>(
-      `${ESI_BASE}${path}`,
-      {
-        params,
-        headers: {
-          'User-Agent': config.esi.userAgent,
-          'Accept': 'application/json',
-          'Authorization': `Bearer ${accessToken}`,
-        },
-        timeout: 30_000,
-      }
-    );
-
-    const items = response.data;
-    if (items.length === 0) break;
+    const items = await esiAuthGet<EsiWalletTransaction[]>(path, accessToken, params);
+    if (!items || items.length === 0) break;
 
     // On incremental sync, stop when we reach already-seen transactions
     if (lastSeenId) {

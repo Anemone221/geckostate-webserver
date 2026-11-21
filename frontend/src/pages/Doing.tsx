@@ -1,5 +1,4 @@
-import { useMemo, useState, useCallback, useEffect } from 'react';
-import { useQueries } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import { type ColumnDef } from '@tanstack/react-table';
 import DataTable from '../components/DataTable';
 import ProfitBarChart from '../components/charts/ProfitBarChart';
@@ -7,86 +6,29 @@ import CostBreakdownChart from '../components/charts/CostBreakdownChart';
 import MarketDepthPopover from '../components/MarketDepthPopover';
 import CapitalBreakdownPopover from '../components/CapitalBreakdownPopover';
 import ProfitBreakdownPopover from '../components/ProfitBreakdownPopover';
-import ExportToolbar, { type SheetData } from '../components/ExportToolbar';
-import {
-  useOfferPlans, useUpsertOfferPlan, useDeleteOfferPlan, type OfferPlan,
-} from '../api/offerPlans';
-import { useLpRates, type LpOffer } from '../api/lp';
-import { apiFetch } from '../api/client';
-import { type MarketDepthResult } from '../api/marketDepth';
-import { calcWeekly, type WeeklyProjection, fmtIsk, fmtPct, fmtNum } from '../lib/lpCalc';
-import { STALE_TIME_DEFAULT, FEEDBACK_TIMEOUT_MS } from '../lib/constants';
+import ExportToolbar from '../components/ExportToolbar';
+import { useOfferPlanBoard, offerKey, type OfferPlanRow } from '../hooks/useOfferPlanBoard';
+import { fmtIsk, fmtPct, fmtNum } from '../lib/lpCalc';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-const EMPTY_PROJ: WeeklyProjection = {
-  trueProfit: null, weeklyRedemptions: null, weeklyLpSpend: null,
-  weeklyLpPurchaseCost: null, weeklyIskCost: null,
-  weeklyCapitalNeeded: null, weeklyNetProfit: null, weeklyROIPct: null,
-};
-
-interface DoingRow extends OfferPlan {
-  offer:   LpOffer | null;
-  iskPaid: number | null;
-  proj:    WeeklyProjection;
-}
+type DoingRow = OfferPlanRow;
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export default function Doing() {
-  const { data: plans, isLoading: plansLoading } = useOfferPlans('doing');
-  const { data: rates }                           = useLpRates();
-  const upsertPlan = useUpsertOfferPlan();
-  const deletePlan = useDeleteOfferPlan();
-  const [hoveredRow, setHoveredRow] = useState<DoingRow | null>(null);
-  const [multiBuyCopied, setMultiBuyCopied] = useState(false);
-  const [excludedOffers, setExcludedOffers] = useState<Set<string>>(() => {
-    try {
-      const stored = localStorage.getItem('doing-excludedOffers');
-      return stored ? new Set(JSON.parse(stored) as string[]) : new Set();
-    } catch { return new Set(); }
-  });
-  const [collapsedCorps, setCollapsedCorps] = useState<Set<number>>(() => {
-    try {
-      const stored = localStorage.getItem('doing-collapsedCorps');
-      return stored ? new Set(JSON.parse(stored) as number[]) : new Set();
-    } catch { return new Set(); }
-  });
-  const [excludedCorps, setExcludedCorps] = useState<Set<number>>(() => {
-    try {
-      const stored = localStorage.getItem('doing-excludedCorps');
-      return stored ? new Set(JSON.parse(stored) as number[]) : new Set();
-    } catch { return new Set(); }
-  });
-
-  useEffect(() => {
-    localStorage.setItem('doing-excludedOffers', JSON.stringify([...excludedOffers]));
-  }, [excludedOffers]);
-  useEffect(() => {
-    localStorage.setItem('doing-collapsedCorps', JSON.stringify([...collapsedCorps]));
-  }, [collapsedCorps]);
-  useEffect(() => {
-    localStorage.setItem('doing-excludedCorps', JSON.stringify([...excludedCorps]));
-  }, [excludedCorps]);
-
-  // Unique corp IDs present in the doing list
-  const corpIds = useMemo(
-    () => [...new Set((plans ?? []).map((p) => p.corporationId))],
-    [plans],
-  );
-
-  // Parallel LP analysis queries — one per unique corp
-  const analysisResults = useQueries({
-    queries: corpIds.map((id) => ({
-      queryKey: ['lp', 'analysis', id] as const,
-      queryFn:  () => apiFetch<LpOffer[]>(`/api/lp/${id}`),
-    })),
-  });
-
-  const rateMap = useMemo(
-    () => new Map((rates ?? []).map((r) => [r.corporationId, r.iskPerLp])),
-    [rates],
-  );
+  // All data, selection state and calculations are shared with the
+  // Planning page — see hooks/useOfferPlanBoard.ts
+  const {
+    plans, plansLoading, rateMap, rows, rowsByCorp,
+    excludedOffers, toggleOffer,
+    collapsedCorps, toggleCollapse,
+    excludedCorps, toggleCorp,
+    allSelected, selectedRows,
+    materials, depthMap, copyMultiBuy, multiBuyCopied, materialsSheet,
+    walkedCapitalMap, walkedTrueProfitMap, chartData, totals,
+    upsertPlan, deletePlan, hoveredRow, setHoveredRow,
+  } = useOfferPlanBoard('doing', 'doing');
 
   // Corps that are actively doing but have no LP rate set — show a warning
   const corpsWithoutRate = useMemo(() => {
@@ -98,269 +40,6 @@ export default function Doing() {
     });
     return [...seen.values()];
   }, [plans, rateMap]);
-
-  // Index analysis results by corporationId for fast lookup
-  const offersByCorp = useMemo(() => {
-    const map = new Map<number, LpOffer[]>();
-    corpIds.forEach((id, i) => {
-      const d = analysisResults[i]?.data;
-      if (d) map.set(id, d);
-    });
-    return map;
-  }, [corpIds, analysisResults]);
-
-  // Merge plan records with live offer data and computed projections
-  const rows: DoingRow[] = useMemo(() => {
-    if (!plans) return [];
-    return plans.map((plan) => {
-      const offerList = offersByCorp.get(plan.corporationId) ?? [];
-      const offer     = offerList.find((o) => o.offerId === plan.offerId) ?? null;
-      const iskPaid   = rateMap.get(plan.corporationId) ?? null;
-      const proj      = offer ? calcWeekly(offer, iskPaid) : EMPTY_PROJ;
-      return { ...plan, offer, iskPaid, proj };
-    });
-  }, [plans, offersByCorp, rateMap]);
-
-  // ─── Corp grouping ───────────────────────────────────────────────────────
-
-  const rowsByCorp = useMemo(() => {
-    const map = new Map<number, { corpName: string; rows: DoingRow[] }>();
-    for (const r of rows) {
-      if (!map.has(r.corporationId)) {
-        map.set(r.corporationId, { corpName: r.corporationName, rows: [] });
-      }
-      map.get(r.corporationId)!.rows.push(r);
-    }
-    return map;
-  }, [rows]);
-
-  const toggleCorp = useCallback((corpId: number) => {
-    setExcludedCorps((prev) => {
-      const next = new Set(prev);
-      if (next.has(corpId)) next.delete(corpId); else next.add(corpId);
-      return next;
-    });
-  }, []);
-
-  const toggleCollapse = useCallback((corpId: number) => {
-    setCollapsedCorps((prev) => {
-      const next = new Set(prev);
-      if (next.has(corpId)) next.delete(corpId); else next.add(corpId);
-      return next;
-    });
-  }, []);
-
-  // ─── Multi-buy selection ─────────────────────────────────────────────────
-  // By default all offers are included. Users can uncheck rows to exclude
-  // them from the Required Materials aggregation and Copy Multi-Buy.
-
-  const offerKey = (r: DoingRow) => `${r.corporationId}-${r.offerId}`;
-
-  const toggleOffer = useCallback((key: string) => {
-    setExcludedOffers((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
-  const allSelected = excludedOffers.size === 0 && excludedCorps.size === 0;
-
-  const selectedRows = useMemo(
-    () => rows.filter((r) =>
-      !excludedCorps.has(r.corporationId) && !excludedOffers.has(offerKey(r))
-    ),
-    [rows, excludedCorps, excludedOffers],
-  );
-
-  // ─── Required materials ───────────────────────────────────────────────────
-
-  interface MatRow {
-    typeId:     number;
-    typeName:   string;
-    weeklyQty:  number;
-    unitPrice:  number | null;
-    weeklyCost: number | null;
-  }
-
-  const materials = useMemo(() => {
-    const weeklyIskFee = selectedRows.reduce((sum, r) => {
-      return sum + (r.offer?.iskCost ?? 0) * (r.proj.weeklyRedemptions ?? 0);
-    }, 0);
-
-    const matMap = new Map<number, MatRow>();
-    selectedRows.forEach((r) => {
-      const redem = r.proj.weeklyRedemptions ?? 0;
-      if (redem === 0 || !r.offer) return;
-      r.offer.requiredItems.forEach((item) => {
-        const weeklyQty = item.quantity * redem;
-        if (matMap.has(item.typeId)) {
-          const existing = matMap.get(item.typeId)!;
-          existing.weeklyQty += weeklyQty;
-          existing.weeklyCost = existing.unitPrice != null
-            ? existing.unitPrice * existing.weeklyQty
-            : null;
-        } else {
-          matMap.set(item.typeId, {
-            typeId:     item.typeId,
-            typeName:   item.typeName,
-            weeklyQty,
-            unitPrice:  item.unitPrice,
-            weeklyCost: item.unitPrice != null ? item.unitPrice * weeklyQty : null,
-          });
-        }
-      });
-    });
-
-    return {
-      weeklyIskFee,
-      items: [...matMap.values()].sort((a, b) => a.typeName.localeCompare(b.typeName)),
-    };
-  }, [selectedRows]);
-
-  // ─── Order book depth for each required item ─────────────────────────────
-
-  const depthResults = useQueries({
-    queries: materials.items.map((m) => ({
-      queryKey: ['market-depth', m.typeId, m.weeklyQty] as const,
-      queryFn:  () => apiFetch<MarketDepthResult>(
-        `/api/market-depth/${m.typeId}?quantity=${m.weeklyQty}`,
-      ),
-      staleTime: STALE_TIME_DEFAULT,
-      enabled:   m.weeklyQty > 0,
-    })),
-  });
-
-  const depthMap = useMemo(() => {
-    const map = new Map<number, MarketDepthResult>();
-    materials.items.forEach((m, i) => {
-      const d = depthResults[i]?.data;
-      if (d) map.set(m.typeId, d);
-    });
-    return map;
-  }, [materials.items, depthResults]);
-
-  // Copy materials in EVE multi-buy format (tab-separated name + quantity)
-  const copyMultiBuy = useCallback(() => {
-    const text = materials.items
-      .map((m) => `${m.typeName}\t${m.weeklyQty}`)
-      .join('\n');
-    void navigator.clipboard.writeText(text).then(() => {
-      setMultiBuyCopied(true);
-      setTimeout(() => setMultiBuyCopied(false), FEEDBACK_TIMEOUT_MS);
-    });
-  }, [materials.items]);
-
-  const materialsSheet: SheetData = {
-    name: 'Required Materials',
-    rows: [
-      ...(materials.weeklyIskFee > 0
-        ? [{ Item: 'ISK Fee (flat)', 'Weekly Qty': '', 'Avg Price': '', 'Weekly Cost': materials.weeklyIskFee }]
-        : []),
-      ...materials.items.map((m) => {
-        const depth = depthMap.get(m.typeId);
-        return {
-          Item:          m.typeName,
-          'Weekly Qty':  m.weeklyQty,
-          'Avg Price':   depth?.weightedAvgPrice ?? m.unitPrice ?? '',
-          'Weekly Cost': depth?.totalCost ?? m.weeklyCost ?? '',
-        };
-      }),
-    ],
-  };
-
-  // ─── Walked costs per row ────────────────────────────────────────────────
-
-  const { walkedCapitalMap, walkedTrueProfitMap } = useMemo(() => {
-    const capitalMap = new Map<string, number>();
-    const profitMap  = new Map<string, number>();
-    rows.forEach((r) => {
-      const { offer, iskPaid, proj } = r;
-      if (!offer || iskPaid == null || proj.weeklyRedemptions == null) return;
-      if (offer.afterTaxSell == null) return;
-      const wr = proj.weeklyRedemptions;
-
-      const lpPurchaseCost  = iskPaid * offer.lpCost * wr;
-      const weeklyIskFee    = offer.iskCost * wr;
-      const weeklyLogistics = offer.logisticsCost * wr;
-      const weeklyMfgCost   = offer.bpcMaterialCost != null ? offer.bpcMaterialCost * wr : 0;
-
-      let walkedItemsCost = 0;
-      for (const item of offer.requiredItems) {
-        const perOfferQty = item.quantity * wr;
-        const depth = depthMap.get(item.typeId);
-        if (depth && depth.quantityRequested > 0) {
-          walkedItemsCost += (perOfferQty / depth.quantityRequested) * depth.totalCost;
-        } else {
-          walkedItemsCost += (item.unitPrice ?? 0) * perOfferQty;
-        }
-      }
-
-      const key = `${r.corporationId}-${r.offerId}`;
-      capitalMap.set(key, lpPurchaseCost + weeklyIskFee + walkedItemsCost + weeklyMfgCost + weeklyLogistics);
-
-      const walkedTotalCost = offer.iskCost + (walkedItemsCost / wr) + offer.logisticsCost + (offer.bpcMaterialCost ?? 0);
-      const walkedProfit    = offer.afterTaxSell - walkedTotalCost;
-      const trueProfit      = walkedProfit - offer.lpCost * iskPaid;
-      profitMap.set(key, trueProfit);
-    });
-    return { walkedCapitalMap: capitalMap, walkedTrueProfitMap: profitMap };
-  }, [rows, depthMap]);
-
-  // ─── Chart data ───────────────────────────────────────────────────────────
-
-  const chartData = selectedRows
-    .filter((r) => r.offer != null && (walkedTrueProfitMap.has(`${r.corporationId}-${r.offerId}`) || r.proj.trueProfit != null))
-    .map((r) => {
-      const key = `${r.corporationId}-${r.offerId}`;
-      const profit = walkedTrueProfitMap.get(key) ?? r.proj.trueProfit!;
-      return { name: r.typeName, value: profit / (r.offer!.quantity || 1) };
-    });
-
-  // ─── Totals ───────────────────────────────────────────────────────────────
-
-  const totals = useMemo(() => {
-    const withData = selectedRows.filter((r) => r.proj.weeklyNetProfit != null);
-    if (withData.length === 0) return null;
-    const lpByCorp = new Map<string, number>();
-    const reqItemsCostByCorp = new Map<string, number>();
-    withData.forEach((r) => {
-      if (r.proj.weeklyLpSpend != null) {
-        lpByCorp.set(r.corporationName, (lpByCorp.get(r.corporationName) ?? 0) + r.proj.weeklyLpSpend);
-      }
-      if (r.offer && r.proj.weeklyRedemptions != null) {
-        const wr = r.proj.weeklyRedemptions;
-        let itemsCost = 0;
-        for (const item of r.offer.requiredItems) {
-          const perOfferQty = item.quantity * wr;
-          const depth = depthMap.get(item.typeId);
-          if (depth && depth.quantityRequested > 0) {
-            itemsCost += (perOfferQty / depth.quantityRequested) * depth.totalCost;
-          } else {
-            itemsCost += (item.unitPrice ?? 0) * perOfferQty;
-          }
-        }
-        const mfg = r.offer.bpcMaterialCost != null ? r.offer.bpcMaterialCost * wr : 0;
-        const logistics = r.offer.logisticsCost * wr;
-        const corpCost = itemsCost + mfg + logistics;
-        reqItemsCostByCorp.set(r.corporationName, (reqItemsCostByCorp.get(r.corporationName) ?? 0) + corpCost);
-      }
-    });
-    const totalCapital = withData.reduce((s, r) => {
-      const key = `${r.corporationId}-${r.offerId}`;
-      return s + (walkedCapitalMap.get(key) ?? r.proj.weeklyCapitalNeeded ?? 0);
-    }, 0);
-    const totalProfit  = withData.reduce((s, r) => {
-      const key = `${r.corporationId}-${r.offerId}`;
-      const walkedProfit = walkedTrueProfitMap.get(key);
-      const wr = r.proj.weeklyRedemptions;
-      const weeklyProfit = walkedProfit != null && wr != null ? walkedProfit * wr : r.proj.weeklyNetProfit ?? 0;
-      return s + weeklyProfit;
-    }, 0);
-    const roi          = totalCapital > 0 ? (totalProfit / totalCapital) * 100 : null;
-    return { lpByCorp, reqItemsCostByCorp, totalCapital, totalProfit, roi, partial: withData.length < selectedRows.length };
-  }, [selectedRows, walkedCapitalMap, walkedTrueProfitMap, depthMap]);
 
   // ─── Columns ──────────────────────────────────────────────────────────────
 

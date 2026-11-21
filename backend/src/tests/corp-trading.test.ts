@@ -26,7 +26,7 @@ vi.mock('../services/sso.service', async () => (await import('./seed')).createSs
 // Mock token service — return a dummy access token instead of refreshing
 vi.mock('../services/token.service', async () => (await import('./seed')).createTokenMock());
 
-// Mock axios — syncCorpTransactions calls axios.get directly for from_id pagination
+// Canned wallet transactions — served by the esiAuthGet mock below
 const mockTransactions = [
   {
     transaction_id:  3001,
@@ -51,25 +51,18 @@ const mockTransactions = [
     journal_ref_id:  7004,
   },
 ];
-const txSeenUrls = new Set<string>();
-vi.mock('axios', () => ({
-  default: {
-    get: vi.fn().mockImplementation((url: string, opts?: { params?: Record<string, unknown> }) => {
-      if (url.includes('/transactions/')) {
-        // First call per division returns data; from_id calls return empty (end of history)
-        if (opts?.params?.['from_id']) {
-          return Promise.resolve({ data: [], headers: {} });
-        }
-        if (!txSeenUrls.has(url)) {
-          txSeenUrls.add(url);
-          return Promise.resolve({ data: mockTransactions, headers: {} });
-        }
-        return Promise.resolve({ data: [], headers: {} });
-      }
-      return Promise.resolve({ data: [], headers: {} });
-    }),
-  },
-}));
+const txSeenPaths = new Set<string>();
+
+// Wallet transactions mock: first call per division returns data;
+// from_id calls (walking backwards) return empty = end of history.
+function mockTransactionsResponse(path: string, params?: Record<string, unknown>) {
+  if (params?.['from_id']) return [];
+  if (!txSeenPaths.has(path)) {
+    txSeenPaths.add(path);
+    return mockTransactions;
+  }
+  return [];
+}
 
 // Mock ESI authenticated calls — return canned responses instead of calling ESI
 vi.mock('../services/esi.service', () => ({
@@ -78,15 +71,19 @@ vi.mock('../services/esi.service', () => ({
   esiGetPaginated: vi.fn().mockResolvedValue([]),
 
   // Authenticated ESI calls used by corp-trading-sync.service
-  esiAuthGet: vi.fn().mockResolvedValue({
-    wallet: [
-      { division: 1, name: 'Master Wallet' },
-      { division: 2, name: 'Trading' },
-      { division: 3, name: 'Industry' },
-    ],
-    hangar: [
-      { division: 1, name: 'Main Hangar' },
-    ],
+  esiAuthGet: vi.fn().mockImplementation(async (path: string, _token: string, params?: Record<string, unknown>) => {
+    if (path.includes('/transactions/')) return mockTransactionsResponse(path, params);
+    // Divisions endpoint
+    return {
+      wallet: [
+        { division: 1, name: 'Master Wallet' },
+        { division: 2, name: 'Trading' },
+        { division: 3, name: 'Industry' },
+      ],
+      hangar: [
+        { division: 1, name: 'Main Hangar' },
+      ],
+    };
   }),
   esiAuthGetPaginated: vi.fn().mockImplementation((path: string) => {
     // Corp orders endpoint
@@ -204,7 +201,7 @@ async function setCharacterCorpId(corpId: number): Promise<void> {
 describe('Corp Trading API', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    txSeenUrls.clear();
+    txSeenPaths.clear();
 
     // Login and set corp ID on the character
     const auth = await loginAgent(app);

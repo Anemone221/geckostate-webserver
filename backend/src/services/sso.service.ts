@@ -75,6 +75,8 @@ export async function exchangeCode(code: string): Promise<TokenResponse> {
         Authorization:  `Basic ${Buffer.from(`${config.ccp.clientId}:${config.ccp.clientSecret}`).toString('base64')}`,
         'User-Agent':   config.esi.userAgent,
       },
+      // Without a timeout, a stalled CCP SSO would hang this request forever
+      timeout: 15_000,
     },
   );
 
@@ -104,6 +106,8 @@ export async function refreshAccessToken(refreshToken: string): Promise<TokenRes
         Authorization:  `Basic ${Buffer.from(`${config.ccp.clientId}:${config.ccp.clientSecret}`).toString('base64')}`,
         'User-Agent':   config.esi.userAgent,
       },
+      // Without a timeout, a stalled CCP SSO would hang this request forever
+      timeout: 15_000,
     },
   );
 

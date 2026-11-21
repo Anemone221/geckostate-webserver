@@ -34,6 +34,13 @@ import corpTradingRouter from './api/corp-trading.routes';
 export function createApp(): express.Application {
   const app = express();
 
+  // Behind a reverse proxy (Cloudflare tunnel, nginx) the proxy is the one
+  // talking to us, so req.ip / req.secure would describe the proxy, not the user.
+  // TRUST_PROXY tells Express how many proxy hops to look through. See config.
+  if (config.trustProxy > 0) {
+    app.set('trust proxy', config.trustProxy);
+  }
+
   // --- Security middleware ---
 
   // helmet() sets a bundle of HTTP response headers that improve security:
@@ -84,7 +91,10 @@ export function createApp(): express.Application {
     store:             MongoStore.create({ mongoUrl }),
     cookie: {
       httpOnly: true,
-      secure:   false,
+      // 'auto' = add the Secure flag (cookie only sent over HTTPS) whenever the
+      // request arrived over HTTPS. Plain-HTTP LAN access keeps working; behind
+      // Cloudflare (with TRUST_PROXY=1) cookies become HTTPS-only automatically.
+      secure:   'auto',
       sameSite: 'lax',
       maxAge:   SESSION_MAX_AGE_MS,
     },
