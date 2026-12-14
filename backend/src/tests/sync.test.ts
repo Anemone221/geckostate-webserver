@@ -13,6 +13,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../app';
 import { loginAgent } from './seed';
+import { SyncStatus } from '../models/sync-status.model';
+import { config } from '../config';
 
 // vi.mock is hoisted to the top of the file by Vitest before any imports run.
 // This replaces the real esi.service module with our stub for all tests in this file.
@@ -120,5 +122,46 @@ describe('POST /api/sync/lp-offers', () => {
 
     expect(res.status).toBe(500);
     expect(res.body).toHaveProperty('error');
+  });
+});
+
+// ─── GET /api/sync/status ─────────────────────────────────────────────────────
+
+describe('GET /api/sync/status', () => {
+  beforeEach(async () => {
+    ({ agent } = await loginAgent(app));
+  });
+
+  it('returns 401 when not logged in', async () => {
+    const res = await request(app).get('/api/sync/status');
+    expect(res.status).toBe(401);
+  });
+
+  it('reports "never" when no market data has been synced', async () => {
+    const res = await agent.get('/api/sync/status');
+
+    expect(res.status).toBe(200);
+    expect(res.body.market).toMatchObject({ state: 'never', pricesAsOf: null, ageMinutes: null });
+  });
+
+  it('reports stale with the error when the last success is old and runs are failing', async () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    await SyncStatus.create({
+      key: `market-orders:${config.primaryRegionId}`,
+      lastSuccessAt: twoHoursAgo,
+      lastError: '12 of 428 pages failed',
+      lastErrorAt: new Date(),
+      consecutiveFailures: 8,
+    });
+
+    const res = await agent.get('/api/sync/status');
+
+    expect(res.body.market).toMatchObject({
+      state: 'stale',
+      pricesAsOf: twoHoursAgo.toISOString(),
+      lastError: '12 of 428 pages failed',
+      consecutiveFailures: 8,
+    });
+    expect(res.body.market.ageMinutes).toBeGreaterThanOrEqual(119);
   });
 });

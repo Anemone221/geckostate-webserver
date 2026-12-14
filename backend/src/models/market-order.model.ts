@@ -50,6 +50,10 @@ const MarketOrderSchema = new Schema<IMarketOrder>({
 // Primary query pattern: "best sell price for item X in region Y"
 MarketOrderSchema.index({ typeId: 1, regionId: 1, isBuyOrder: 1, price: 1 });
 
+// Sync housekeeping: "delete this region's orders older than this snapshot"
+// and "when was this region last fetched" — both scan the whole collection without it.
+MarketOrderSchema.index({ regionId: 1, snapshotTime: 1 });
+
 export const MarketOrder = mongoose.model<IMarketOrder>(
   'MarketOrder',
   MarketOrderSchema,

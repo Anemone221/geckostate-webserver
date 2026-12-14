@@ -37,8 +37,14 @@ import {
   ESI_ERROR_LIMIT_THRESHOLD,
   ESI_MAX_RETRIES,
   ESI_MAX_RETRY_WAIT_MS,
+  ESI_TRANSIENT_MAX_RETRIES,
+  ESI_TRANSIENT_RETRY_BASE_MS,
+  ESI_MAX_FAILED_PAGES,
 } from '../constants';
 import { mapWithConcurrency, singleFlight, sleep } from '../utils/concurrency';
+import {
+  marketSyncKey, recordSyncAttempt, recordSyncSuccess, recordSyncFailure,
+} from './sync-status.service';
 
 // ─── HTTP client ──────────────────────────────────────────────────────────────
 
@@ -103,7 +109,32 @@ esiHttp.interceptors.request.use(async (req) => {
   return req;
 });
 
-type RetryableConfig = InternalAxiosRequestConfig & { _esiRetryCount?: number };
+type RetryableConfig = InternalAxiosRequestConfig & {
+  _esiRetryCount?:          number;   // 420/429 retries used
+  _esiTransientRetryCount?: number;   // 5xx/network retries used
+};
+
+/**
+ * Retry timing for transient failures. A mutable object (not a constant) only
+ * so tests can set the wait to 0 instead of really sleeping.
+ */
+export const esiRetryTiming = { transientBaseMs: ESI_TRANSIENT_RETRY_BASE_MS };
+
+const TRANSIENT_STATUSES = new Set([500, 502, 503, 504]);
+const TRANSIENT_NETWORK_CODES = new Set([
+  'ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'EPIPE', 'ERR_NETWORK',
+]);
+
+/**
+ * A failure that's likely to work if we simply try again: ESI's servers
+ * hiccupped (5xx) or the connection dropped/timed out. Only GETs are retried —
+ * they don't change anything, so repeating one is always safe.
+ */
+function isTransientFailure(err: AxiosError, cfg: InternalAxiosRequestConfig): boolean {
+  if ((cfg.method ?? 'get').toLowerCase() !== 'get') return false;
+  if (err.response) return TRANSIENT_STATUSES.has(err.response.status);
+  return err.code !== undefined && TRANSIENT_NETWORK_CODES.has(err.code);
+}
 
 /** How long to wait before retrying a 420/429 response. */
 function retryWaitMs(res: AxiosResponse): number {
@@ -115,9 +146,10 @@ function retryWaitMs(res: AxiosResponse): number {
   return 60_000;
 }
 
-// After each response: track the error limit, and retry 420/429 a couple of times.
+// After each response: track the error limit, and retry what's worth retrying.
 //   420 = "error limited" (we made too many errors recently)
 //   429 = "rate limited"  (CCP's per-route request budgets, e.g. corp wallets)
+//   5xx / timeouts / dropped connections = transient — back off and try again
 esiHttp.interceptors.response.use(
   (res) => {
     recordErrorLimit(res.headers as Headers);
@@ -128,7 +160,24 @@ esiHttp.interceptors.response.use(
     if (res) recordErrorLimit(res.headers as Headers);
 
     const cfg = err.config as RetryableConfig | undefined;
-    if (!cfg || !res || (res.status !== 420 && res.status !== 429)) throw err;
+    if (!cfg) throw err;
+
+    // ── Transient server/network failure: exponential backoff (2s, 4s, 8s) ──
+    if (isTransientFailure(err, cfg)) {
+      const attempt = cfg._esiTransientRetryCount ?? 0;
+      if (attempt >= ESI_TRANSIENT_MAX_RETRIES) throw err;
+
+      cfg._esiTransientRetryCount = attempt + 1;
+      const waitMs = esiRetryTiming.transientBaseMs * 2 ** attempt;
+      console.warn(
+        `[ESI] ${res ? `HTTP ${res.status}` : err.code} on ${cfg.url} — retrying in ` +
+        `${Math.ceil(waitMs / 1000)}s (attempt ${attempt + 1}/${ESI_TRANSIENT_MAX_RETRIES}).`
+      );
+      await sleep(waitMs);
+      return esiHttp.request(cfg);
+    }
+
+    if (!res || (res.status !== 420 && res.status !== 429)) throw err;
 
     const attempt = cfg._esiRetryCount ?? 0;
     const waitMs  = retryWaitMs(res);
@@ -294,32 +343,62 @@ async function fetchRemainingPages<T>(
   return pages.flat();
 }
 
+/** Result of esiForEachPageIfChanged. */
+export interface PagedRunResult {
+  /** 'unchanged' = ESI says nothing changed since our last complete run (no pages processed) */
+  status:       'unchanged' | 'complete' | 'partial';
+  totalPages:   number;
+  /** Page numbers that could not be fetched or processed, even after retries */
+  failedPages:  number[];
+  /** Pages skipped because too many had already failed */
+  skippedPages: number;
+  /** First error seen, for the sync status record */
+  firstError:   string | null;
+  /**
+   * True when every page came from the same ESI snapshot (same Last-Modified).
+   * ESI refreshes market data every ~5 minutes; a sync that straddles a refresh
+   * can miss orders that moved between pages, so the caller shouldn't treat
+   * "not seen this run" as "gone" when this is false.
+   */
+  consistent:   boolean;
+}
+
 /**
- * Fetch every page of a public paginated endpoint — but ONLY if it changed.
+ * Walk every page of a huge public paginated endpoint (a region's market
+ * orders: 400+ pages, 400k+ rows), handing each page to `onPage` as it
+ * arrives — but ONLY if ESI says the data changed since the last complete run.
  *
- * Returns `null` when ESI says the data is unchanged (cache still fresh, or
- * page 1 answered 304 Not Modified), so the caller can skip its work entirely.
+ * Compared with fetching everything into one array first:
+ *   - Memory: one page (~1000 rows) per worker, not the whole region
+ *   - Resilience: a page that still fails after retries is recorded and the
+ *     rest keep going, instead of one bad page throwing away the whole run
  *
- * Unlike the other helpers, this does NOT keep the data in memory — only the
- * ETag and expiry. It's meant for huge endpoints like a region's market orders
- * (hundreds of thousands of rows), which already live in MongoDB after a sync.
- *
- * The cache entry is written only after every page succeeds, so a failed sync
- * is retried properly next time instead of being treated as "unchanged".
+ * The ETag/expiry is remembered only after a complete, consistent run, so a
+ * partial or failed run is always redone in full next time instead of being
+ * mistaken for "unchanged".
  */
-export async function esiGetPaginatedIfChanged<T>(
+export async function esiForEachPageIfChanged<T>(
   path: string,
-  params: Record<string, unknown> = {},
-): Promise<T[] | null> {
+  params: Record<string, unknown>,
+  onPage: (rows: T[], page: number) => Promise<void>,
+): Promise<PagedRunResult> {
   const fullParams = { datasource: 'tranquility', ...params };
   const cacheKey = buildCacheKey(path, fullParams) + ':paginated-meta';
   const cached = cacheGet(cacheKey);
 
-  if (cached && cached.expiresAt > Date.now()) return null;
+  const unchanged: PagedRunResult = {
+    status: 'unchanged', totalPages: 0, failedPages: [], skippedPages: 0,
+    firstError: null, consistent: true,
+  };
+
+  // CCP compliance: never re-request before Expires
+  if (cached && cached.expiresAt > Date.now()) return unchanged;
 
   const headers: Record<string, string> = {};
   if (cached?.etag) headers['If-None-Match'] = cached.etag;
 
+  // Page 1 decides everything (changed? how many pages?) — if it fails, the
+  // whole run fails and the error propagates to the caller.
   const first = await esiHttp.get<T[]>(path, {
     params: { ...fullParams, page: 1 },
     headers,
@@ -329,21 +408,62 @@ export async function esiGetPaginatedIfChanged<T>(
 
   if (first.status === 304 && cached) {
     cached.expiresAt = expiresAt;
-    return null;
+    return unchanged;
   }
 
-  const totalPages = parseInt(String(first.headers['x-pages'] ?? '1'), 10) || 1;
-  const all: T[] = [...first.data];
-  if (totalPages > 1) {
-    all.push(...await fetchRemainingPages<T>(path, fullParams, {}, totalPages));
+  const totalPages   = parseInt(String(first.headers['x-pages'] ?? '1'), 10) || 1;
+  const snapshotMark = String(first.headers['last-modified'] ?? '');
+  const failedPages: number[] = [];
+  let skippedPages = 0;
+  let firstError: string | null = null;
+  let consistent = true;
+
+  const fail = (page: number, err: unknown) => {
+    failedPages.push(page);
+    if (!firstError) {
+      firstError = `page ${page}: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  };
+
+  try {
+    await onPage(first.data, 1);
+  } catch (err) {
+    fail(1, err);
   }
 
-  cacheSet(cacheKey, {
-    etag: (first.headers['etag'] as string | undefined) ?? '',
-    data: null,
-    expiresAt,
+  const pageNumbers = Array.from({ length: Math.max(0, totalPages - 1) }, (_, i) => i + 2);
+  await mapWithConcurrency(pageNumbers, ESI_PAGE_CONCURRENCY, async (page) => {
+    // ESI is clearly struggling — stop asking rather than burn the error budget
+    if (failedPages.length >= ESI_MAX_FAILED_PAGES) {
+      skippedPages++;
+      return;
+    }
+    try {
+      const res = await esiHttp.get<T[]>(path, { params: { ...fullParams, page } });
+      if (String(res.headers['last-modified'] ?? '') !== snapshotMark) consistent = false;
+      await onPage(res.data, page);
+    } catch (err) {
+      fail(page, err);   // after the interceptor's retries — give up on this page only
+    }
   });
-  return all;
+
+  const complete = failedPages.length === 0 && skippedPages === 0;
+  if (complete && consistent) {
+    cacheSet(cacheKey, {
+      etag: (first.headers['etag'] as string | undefined) ?? '',
+      data: null,
+      expiresAt,
+    });
+  }
+
+  return {
+    status: complete ? 'complete' : 'partial',
+    totalPages,
+    failedPages: failedPages.sort((a, b) => a - b),
+    skippedPages,
+    firstError,
+    consistent,
+  };
 }
 
 /**
@@ -432,28 +552,10 @@ export function syncMarketOrders(regionId: number): Promise<number> {
   return singleFlight(`market-sync:${regionId}`, () => doSyncMarketOrders(regionId));
 }
 
-async function doSyncMarketOrders(regionId: number): Promise<number> {
-  console.log(`[ESI] Syncing market orders for region ${regionId}...`);
-
-  const orders = await esiGetPaginatedIfChanged<EsiOrder>(
-    `/markets/${regionId}/orders/`,
-    { order_type: 'all' }
-  );
-
-  // null = ESI says nothing changed since our last successful sync (its cache
-  // hasn't expired, or it answered 304). Our DB already matches — skip the
-  // expensive rewrite of every order.
-  if (orders === null) {
-    console.log(`[ESI] Market orders for region ${regionId} unchanged since last sync — skipping.`);
-    return 0;
-  }
-
-  const snapshotTime = new Date();
-  let batch: Parameters<typeof MarketOrder.bulkWrite>[0] = [];
-  let total = 0;
-
-  for (const order of orders) {
-    batch.push({
+/** Upsert one ESI page of orders, stamped with this run's snapshotTime. */
+async function writeOrderPage(orders: EsiOrder[], regionId: number, snapshotTime: Date): Promise<void> {
+  for (let i = 0; i < orders.length; i += BATCH_SIZE) {
+    const ops = orders.slice(i, i + BATCH_SIZE).map((order) => ({
       updateOne: {
         filter: { orderId: order.order_id },
         update: {
@@ -475,29 +577,92 @@ async function doSyncMarketOrders(regionId: number): Promise<number> {
         },
         upsert: true,
       },
+    }));
+    await MarketOrder.bulkWrite(ops, { ordered: false });
+  }
+}
+
+// How a run ends:
+//   unchanged            → DB already matches ESI. Success, nothing written.
+//   complete+consistent  → every order written; orders we didn't see are gone
+//                          from the market, so delete them. Success.
+//   complete, mixed snap → every page written but ESI refreshed mid-run, so an
+//                          order may have moved pages and been missed. Prices
+//                          are fresh (success) but skip the delete this time.
+//   partial              → some pages failed even after retries. The pages we
+//                          got are written (better than nothing), but we do NOT
+//                          delete and do NOT move "prices as of" forward — the
+//                          UI keeps showing the age of the last complete sync,
+//                          plus the error.
+//   page 1 failed        → nothing written; failure recorded; error rethrown.
+async function doSyncMarketOrders(regionId: number): Promise<number> {
+  const statusKey = marketSyncKey(regionId);
+  const startedAt = Date.now();
+  console.log(`[ESI] Syncing market orders for region ${regionId}...`);
+  await recordSyncAttempt(statusKey);
+
+  // Stamp every order written this run. Set BEFORE fetching, so anything
+  // written by this run is >= it and anything older is from a previous run.
+  const snapshotTime = new Date();
+  let written = 0;
+
+  let result: PagedRunResult;
+  try {
+    result = await esiForEachPageIfChanged<EsiOrder>(
+      `/markets/${regionId}/orders/`,
+      { order_type: 'all' },
+      async (orders) => {
+        await writeOrderPage(orders, regionId, snapshotTime);
+        written += orders.length;
+      },
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await recordSyncFailure(statusKey, `page 1: ${message}`);
+    throw err;
+  }
+
+  const stats = {
+    durationMs:  Date.now() - startedAt,
+    rowsWritten: written,
+    pagesTotal:  result.totalPages,
+    pagesFailed: result.failedPages.length + result.skippedPages,
+  };
+
+  if (result.status === 'unchanged') {
+    console.log(`[ESI] Market orders for region ${regionId} unchanged since last sync — skipping.`);
+    await recordSyncSuccess(statusKey);
+    return 0;
+  }
+
+  if (result.status === 'partial') {
+    const message =
+      `${stats.pagesFailed} of ${result.totalPages} pages failed — first error: ${result.firstError}`;
+    console.error(`[ESI] Market sync PARTIAL for region ${regionId}: ${written} orders written; ${message}`);
+    await recordSyncFailure(statusKey, message, stats);
+    return written;
+  }
+
+  let deleted = 0;
+  if (result.consistent) {
+    // Orders not seen this run were filled/cancelled/expired — remove them
+    const deleteResult = await MarketOrder.deleteMany({
+      regionId,
+      snapshotTime: { $lt: snapshotTime },
     });
-
-    if (batch.length >= BATCH_SIZE) {
-      await MarketOrder.bulkWrite(batch.splice(0, BATCH_SIZE), { ordered: false });
-      total += BATCH_SIZE;
-    }
+    deleted = deleteResult.deletedCount;
+  } else {
+    console.warn(
+      '[ESI] ESI refreshed its market data mid-sync — keeping unseen orders until the next full run.'
+    );
   }
 
-  if (batch.length > 0) {
-    await MarketOrder.bulkWrite(batch, { ordered: false });
-    total += batch.length;
-  }
-
-  // Delete stale orders for this region (filled/cancelled since we fetched)
-  const deleteResult = await MarketOrder.deleteMany({
-    regionId,
-    snapshotTime: { $lt: snapshotTime },
-  });
-
+  await recordSyncSuccess(statusKey, stats);
   console.log(
-    `[ESI] Market orders synced: ${total} upserted, ${deleteResult.deletedCount} stale deleted.`
+    `[ESI] Market orders synced in ${Math.round(stats.durationMs / 1000)}s: ` +
+    `${written} upserted across ${result.totalPages} pages, ${deleted} stale deleted.`
   );
-  return total;
+  return written;
 }
 
 // ─── LP offer sync ────────────────────────────────────────────────────────────

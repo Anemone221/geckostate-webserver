@@ -13,10 +13,16 @@ import {
   esiHttp,
   esiGet,
   esiAuthGetPaginated,
-  esiGetPaginatedIfChanged,
+  esiForEachPageIfChanged,
+  esiRetryTiming,
   syncLpOffers,
+  syncMarketOrders,
   resetEsiState,
 } from '../services/esi.service';
+import { getMarketFreshness } from '../services/sync-status.service';
+import { ESI_TRANSIENT_MAX_RETRIES } from '../constants';
+import { MarketOrder } from '../models/market-order.model';
+import { SyncStatus } from '../models/sync-status.model';
 import { LpOffer } from '../models/lp-offer.model';
 import { LpStoreRate } from '../models/lp-store-rate.model';
 import { mapWithConcurrency, singleFlight, isInFlight } from '../utils/concurrency';
@@ -47,6 +53,7 @@ function cacheHeaders(ttlSec: number, etag = '"v1"'): Record<string, string> {
 
 beforeEach(() => {
   resetEsiState();
+  esiRetryTiming.transientBaseMs = 0;   // retry 5xx instantly instead of sleeping 2s/4s/8s
   requests = [];
   esiHttp.defaults.adapter = async (cfg) => {
     requests.push(cfg);
@@ -173,30 +180,186 @@ describe('paginated helpers', () => {
     expect(requests.every((r) => r.headers['Authorization'] === 'Bearer tok')).toBe(true);
   });
 
-  it('esiGetPaginatedIfChanged returns data once, then null while ESI cache is fresh', async () => {
+  /** Run esiForEachPageIfChanged and collect what onPage received. */
+  async function walk(path = '/markets/1/orders/') {
+    const seen: number[] = [];
+    const result = await esiForEachPageIfChanged<number>(path, {}, async (rows) => { seen.push(...rows); });
+    return { result, seen: seen.sort((a, b) => a - b) };
+  }
+
+  it('esiForEachPageIfChanged hands over every page once, then reports unchanged while ESI cache is fresh', async () => {
     responder = pagedResponder;
 
-    expect(await esiGetPaginatedIfChanged<number>('/markets/1/orders/')).toEqual([1, 2, 3, 4, 5]);
-    expect(await esiGetPaginatedIfChanged<number>('/markets/1/orders/')).toBeNull();
+    const first = await walk();
+    expect(first.seen).toEqual([1, 2, 3, 4, 5]);
+    expect(first.result.status).toBe('complete');
 
+    const second = await walk();
+    expect(second.result.status).toBe('unchanged');
+    expect(second.seen).toEqual([]);
     expect(requests).toHaveLength(3); // second call made no requests at all
   });
 
-  it('esiGetPaginatedIfChanged returns null when page 1 answers 304', async () => {
+  it('esiForEachPageIfChanged reports unchanged when page 1 answers 304', async () => {
     responder = (cfg) => ({ ...pagedResponder(cfg), headers: { ...cacheHeaders(0), 'x-pages': '3' } });
-    await esiGetPaginatedIfChanged<number>('/markets/1/orders/');
+    await walk();
 
     responder = () => ({ status: 304, headers: cacheHeaders(300) });
-    expect(await esiGetPaginatedIfChanged<number>('/markets/1/orders/')).toBeNull();
+    expect((await walk()).result.status).toBe('unchanged');
   });
 
-  it('esiGetPaginatedIfChanged does not mark data as synced when a page fails', async () => {
+  it('keeps going when one page fails for good, reports it, and redoes the full run next time', async () => {
     responder = (cfg) => (Number(cfg.params?.page) === 2 ? { status: 500 } : pagedResponder(cfg));
-    await expect(esiGetPaginatedIfChanged<number>('/markets/1/orders/')).rejects.toThrow();
+
+    const { result, seen } = await walk();
+    expect(result.status).toBe('partial');
+    expect(result.failedPages).toEqual([2]);
+    expect(result.firstError).toContain('page 2');
+    expect(seen).toEqual([1, 2, 5]);   // pages 1 and 3 still processed
 
     // Next attempt must fetch again rather than report "unchanged"
     responder = pagedResponder;
-    expect(await esiGetPaginatedIfChanged<number>('/markets/1/orders/')).toEqual([1, 2, 3, 4, 5]);
+    const retry = await walk();
+    expect(retry.result.status).toBe('complete');
+    expect(retry.seen).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('flags a run whose pages came from different ESI snapshots, and does not cache it', async () => {
+    responder = (cfg) => {
+      const r = pagedResponder(cfg);
+      const lastModified = Number(cfg.params?.page) === 3 ? 'Mon, 14 Dec 2026 20:20:00 GMT' : 'Mon, 14 Dec 2026 20:15:00 GMT';
+      return { ...r, headers: { ...r.headers!, 'last-modified': lastModified } };
+    };
+
+    const first = await walk();
+    expect(first.result.status).toBe('complete');
+    expect(first.result.consistent).toBe(false);
+
+    // Not cached → the next run fetches again even though Expires hasn't passed
+    expect((await walk()).result.status).toBe('complete');
+  });
+});
+
+// ─── Transient failure retries ────────────────────────────────────────────────
+
+describe('5xx / network retry handling', () => {
+  it('retries a 502 and then succeeds', async () => {
+    let calls = 0;
+    responder = () => (++calls === 1 ? { status: 502 } : { data: { ok: true } });
+
+    expect(await esiGet('/thing/')).toEqual({ ok: true });
+    expect(requests).toHaveLength(2);
+  });
+
+  it('gives up after the max number of transient retries', async () => {
+    responder = () => ({ status: 503 });
+
+    await expect(esiGet('/thing/')).rejects.toThrow();
+    expect(requests).toHaveLength(1 + ESI_TRANSIENT_MAX_RETRIES);
+  });
+
+  it('retries a timeout (no response at all)', async () => {
+    let calls = 0;
+    esiHttp.defaults.adapter = async (cfg) => {
+      requests.push(cfg);
+      if (++calls === 1) throw new AxiosError('timeout', 'ECONNABORTED', cfg);
+      return { data: { ok: true }, status: 200, statusText: '', headers: {}, config: cfg, request: {} };
+    };
+
+    expect(await esiGet('/thing/')).toEqual({ ok: true });
+    expect(requests).toHaveLength(2);
+  });
+});
+
+// ─── syncMarketOrders ─────────────────────────────────────────────────────────
+
+describe('syncMarketOrders', () => {
+  const REGION = 10000002;
+  const esiOrder = (orderId: number, price: number) => ({
+    order_id: orderId, type_id: 34, location_id: 60003760, volume_total: 10,
+    volume_remain: 5, min_volume: 1, price, is_buy_order: false,
+    duration: 90, issued: '2026-12-14T20:00:00Z', range: 'region',
+  });
+  const seedOldOrder = (orderId: number, price: number, snapshotTime = new Date('2026-11-21T04:30:00Z')) =>
+    MarketOrder.create({
+      orderId, typeId: 34, regionId: REGION, locationId: 60003760, price,
+      volumeRemain: 5, volumeTotal: 10, isBuyOrder: false, issued: new Date(),
+      duration: 90, minVolume: 1, range: 'region', snapshotTime,
+    });
+
+  // 2 pages: orders 1+2 on page 1, order 3 on page 2
+  const marketResponder = (failPage2 = false): Responder => (cfg) => {
+    const page = Number(cfg.params?.page ?? 1);
+    if (failPage2 && page === 2) return { status: 500 };
+    const pages: Record<number, unknown[]> = {
+      1: [esiOrder(1, 70_000_000), esiOrder(2, 72_000_000)],
+      2: [esiOrder(3, 73_000_000)],
+    };
+    return { data: pages[page], headers: { ...cacheHeaders(300), 'x-pages': '2' } };
+  };
+
+  it('writes fresh prices, deletes vanished orders and records success', async () => {
+    await seedOldOrder(1, 104_500_000);   // still listed — price changed
+    await seedOldOrder(99, 110_000_000);  // filled/cancelled since — must go
+    responder = marketResponder();
+
+    expect(await syncMarketOrders(REGION)).toBe(3);
+
+    const orders = await MarketOrder.find({ regionId: REGION }).sort({ orderId: 1 }).lean();
+    expect(orders.map((o) => [o.orderId, o.price])).toEqual([
+      [1, 70_000_000], [2, 72_000_000], [3, 73_000_000],
+    ]);
+
+    const status = await SyncStatus.findOne({ key: `market-orders:${REGION}` }).lean();
+    expect(status?.lastSuccessAt).toBeInstanceOf(Date);
+    expect(status?.consecutiveFailures).toBe(0);
+    expect(status?.lastPagesTotal).toBe(2);
+  });
+
+  it('on a partial run: keeps the pages it got, deletes nothing, and records the failure', async () => {
+    await seedOldOrder(3, 104_500_000);   // lives on the page that will fail
+    responder = marketResponder(true);
+
+    expect(await syncMarketOrders(REGION)).toBe(2);
+
+    // Page 1 orders updated; order 3 kept (we couldn't see its page), not deleted
+    const prices = new Map((await MarketOrder.find({ regionId: REGION }).lean()).map((o) => [o.orderId, o.price]));
+    expect(prices.get(1)).toBe(70_000_000);
+    expect(prices.get(3)).toBe(104_500_000);
+
+    const status = await SyncStatus.findOne({ key: `market-orders:${REGION}` }).lean();
+    expect(status?.lastSuccessAt).toBeNull();          // "prices as of" not moved forward
+    expect(status?.consecutiveFailures).toBe(1);
+    expect(status?.lastError).toContain('1 of 2 pages failed');
+  });
+
+  it('records a failure and rethrows when page 1 fails', async () => {
+    responder = () => ({ status: 404 });
+
+    await expect(syncMarketOrders(REGION)).rejects.toThrow();
+    const status = await SyncStatus.findOne({ key: `market-orders:${REGION}` }).lean();
+    expect(status?.lastError).toContain('page 1');
+    expect(status?.consecutiveFailures).toBe(1);
+  });
+
+  it('getMarketFreshness falls back to the newest order when no sync has been tracked yet', async () => {
+    const threeWeeksAgo = new Date(Date.now() - 21 * 24 * 60 * 60 * 1000);
+    await seedOldOrder(1, 104_500_000, threeWeeksAgo);
+
+    const f = await getMarketFreshness(REGION);
+    expect(f.state).toBe('stale');
+    expect(f.pricesAsOf).toBe(threeWeeksAgo.toISOString());
+    expect(f.ageMinutes).toBeGreaterThan(30_000);
+  });
+
+  it('getMarketFreshness reports fresh right after a successful sync', async () => {
+    responder = marketResponder();
+    await syncMarketOrders(REGION);
+
+    const f = await getMarketFreshness(REGION);
+    expect(f.state).toBe('fresh');
+    expect(f.ageMinutes).toBe(0);
+    expect(f.lastError).toBeNull();
   });
 });
 

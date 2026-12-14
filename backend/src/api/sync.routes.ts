@@ -5,6 +5,7 @@
 
 import { Router, Request, Response, NextFunction } from 'express';
 import { syncMarketOrders, syncLpOffers } from '../services/esi.service';
+import { getMarketFreshness } from '../services/sync-status.service';
 import { config } from '../config';
 import { requireAuth } from '../middleware/auth.middleware';
 
@@ -14,6 +15,18 @@ const router = Router();
 // only logged-in users may trigger them. Without this, anyone who can reach the
 // server could hammer ESI on our behalf and burn our error-limit budget.
 router.use(requireAuth);
+
+// GET /api/sync/status
+// How fresh the market prices are, and why if they're not. Cheap (one or two
+// small DB reads) — the frontend polls it every minute for the header badge.
+router.get('/status', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const market = await getMarketFreshness(config.primaryRegionId);
+    res.json({ market });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // POST /api/sync/market
 // Triggers a full market order sync for the primary region.

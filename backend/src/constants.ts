@@ -30,6 +30,32 @@ export const ESI_MAX_RETRIES = 2;
 /** Never wait longer than this for a single retry (keeps cron jobs from stalling for ages). */
 export const ESI_MAX_RETRY_WAIT_MS = 5 * 60 * 1000;
 
+/**
+ * How many times to retry a GET that failed with a transient server/network
+ * problem (500/502/503/504, timeout, connection reset). ESI hiccups like this
+ * are common, and a full Jita sync makes ~400 requests — without retries, one
+ * bad page out of 400 would throw away the whole sync.
+ */
+export const ESI_TRANSIENT_MAX_RETRIES = 3;
+
+/** First wait before retrying a transient failure; doubles each attempt (2s, 4s, 8s). */
+export const ESI_TRANSIENT_RETRY_BASE_MS = 2000;
+
+/**
+ * During a paginated sync, stop requesting more pages once this many have
+ * failed (even after retries). At that point ESI is clearly having a bad time
+ * and hammering it further would only burn our error budget.
+ */
+export const ESI_MAX_FAILED_PAGES = 10;
+
+// ─── Market data freshness ───────────────────────────────────────────────────
+
+/**
+ * Market prices older than this are flagged as stale in the UI. The sync runs
+ * every 15 minutes, so 30 minutes means at least one sync was missed.
+ */
+export const MARKET_DATA_STALE_MINUTES = 30;
+
 // ─── ESI scopes ──────────────────────────────────────────────────────────────
 
 /** ESI OAuth2 scopes requested during CCP SSO login. */

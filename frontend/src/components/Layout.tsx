@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Outlet, NavLink, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { useSyncStatus } from '../api/sync';
+import { PriceFreshnessBadge, PriceFreshnessBanner } from './PriceFreshness';
 
 // Human-readable messages for ?authError=<reason>, set by the backend's
 // /api/auth/callback when an EVE SSO login fails.
@@ -26,6 +28,10 @@ export default function Layout() {
     character, characters, isLoading,
     login, logout, addCharacter, switchCharacter,
   } = useAuth();
+
+  // Market price freshness (status endpoint requires login)
+  const { data: syncStatus } = useSyncStatus(!!character);
+  const freshness = syncStatus?.market;
 
   // Controls whether the character list dropdown is open
   const [charMenuOpen, setCharMenuOpen] = useState(false);
@@ -79,6 +85,13 @@ export default function Layout() {
             </NavLink>
           ))}
         </nav>
+
+        {/* How old the market prices are */}
+        {character && (
+          <div className="px-3 pb-3">
+            <PriceFreshnessBadge freshness={freshness} />
+          </div>
+        )}
 
         {/* Character / Login section at the bottom of the sidebar */}
         <div className="px-3 py-3 border-t border-gray-700">
@@ -187,6 +200,7 @@ export default function Layout() {
             </button>
           </div>
         )}
+        {character && <PriceFreshnessBanner freshness={freshness} />}
         <Outlet />
       </main>
     </div>
