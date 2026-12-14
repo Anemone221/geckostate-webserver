@@ -51,10 +51,10 @@ export default function Layout() {
   return (
     <div className="flex h-full min-h-screen">
       {/* Sidebar */}
-      <aside className="w-52 shrink-0 bg-gray-800 border-r border-gray-700 flex flex-col">
+      <aside className="w-52 shrink-0 bg-gray-900/80 backdrop-blur border-r border-indigo-500/20 flex flex-col shadow-[4px_0_24px_rgba(0,163,255,0.06)]">
         {/* App title */}
-        <div className="px-4 py-5 border-b border-gray-700">
-          <span className="text-sm font-semibold text-indigo-400 tracking-wide uppercase">
+        <div className="px-4 py-5 border-b border-indigo-500/20">
+          <span className="text-sm font-semibold text-indigo-300 tracking-[0.2em] uppercase text-glow">
             GeckoState
           </span>
           <p className="text-xs text-gray-500 mt-0.5">EVE Market Planner</p>
@@ -68,10 +68,10 @@ export default function Layout() {
               to={to}
               className={({ isActive }) =>
                 [
-                  'block px-3 py-2 rounded text-sm transition-colors',
+                  'block px-3 py-2 rounded text-sm transition-all border',
                   isActive
-                    ? 'bg-indigo-600 text-white font-medium'
-                    : 'text-gray-300 hover:bg-gray-700 hover:text-white',
+                    ? 'bg-indigo-500/15 border-indigo-400/60 text-indigo-100 font-medium shadow-neon'
+                    : 'border-transparent text-gray-300 hover:bg-indigo-500/10 hover:border-indigo-500/30 hover:text-indigo-100',
                 ].join(' ')
               }
             >

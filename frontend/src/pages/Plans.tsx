@@ -8,6 +8,9 @@ import ProfitBreakdownPopover from '../components/ProfitBreakdownPopover';
 import ExportToolbar from '../components/ExportToolbar';
 import { useOfferPlanBoard, offerKey, type OfferPlanRow } from '../hooks/useOfferPlanBoard';
 import { fmtIsk, fmtPct, fmtNum } from '../lib/lpCalc';
+import BlankCell from '../components/BlankCell';
+import VolumeWindowToggle from '../components/VolumeWindowToggle';
+import { trueProfitBlankReason, iskPerLpBlankReason, weeklyBlankReason } from '../lib/blankReasons';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -82,7 +85,7 @@ export default function Plans() {
       },
       cell: ({ row, getValue }) => {
         const v = getValue<number | null>();
-        if (v == null) return <span className="text-gray-500">—</span>;
+        if (v == null) return <BlankCell reason={trueProfitBlankReason(row.original.offer, row.original.iskPaid)} />;
         const r = row.original;
         if (!r.offer || r.iskPaid == null) {
           return <span className={v >= 0 ? 'text-green-400' : 'text-red-400'}>{fmtIsk(v)}</span>;
@@ -106,7 +109,7 @@ export default function Plans() {
       cell: ({ row, getValue }) => {
         const v    = getValue<number | null>();
         const paid = row.original.iskPaid;
-        if (v == null) return <span className="text-gray-500">—</span>;
+        if (v == null) return <BlankCell reason={iskPerLpBlankReason(row.original.offer)} />;
         const color = paid != null
           ? (v > paid ? 'text-green-400' : 'text-red-400')
           : 'text-gray-100';
@@ -131,10 +134,14 @@ export default function Plans() {
       id: 'weeklyRedemptions',
       header: () => <ColHeader
         label="Red./wk"
-        tip="Weekly redemptions — how many times you visit the LP store per week to produce enough units to hit your Sell Cap (5% of 7-day market volume ÷ units per redemption, rounded up)."
+        tip="Weekly redemptions — how many times you visit the LP store per week to produce enough units to hit your Sell Cap (your volume % of the average market volume over the chosen volume window ÷ units per redemption, rounded up)."
       />,
       accessorFn: (r) => r.proj.weeklyRedemptions,
-      cell: ({ getValue }) => fmtNum(getValue<number | null>()),
+      cell: ({ row, getValue }) => {
+        const v = getValue<number | null>();
+        if (v == null) return <BlankCell reason={weeklyBlankReason(row.original.offer, row.original.iskPaid)} />;
+        return fmtNum(v);
+      },
     },
     {
       id: 'weeklyLpSpend',
@@ -143,7 +150,11 @@ export default function Plans() {
         tip="Total LP points you need to spend at this corporation's store per week to hit your Sell Cap. These LP points must be earned via missions or purchased. Cannot be used at another corporation's store."
       />,
       accessorFn: (r) => r.proj.weeklyLpSpend,
-      cell: ({ getValue }) => fmtNum(getValue<number | null>()),
+      cell: ({ row, getValue }) => {
+        const v = getValue<number | null>();
+        if (v == null) return <BlankCell reason={weeklyBlankReason(row.original.offer, row.original.iskPaid)} />;
+        return fmtNum(v);
+      },
     },
     {
       id: 'weeklyCapital',
@@ -158,7 +169,7 @@ export default function Plans() {
       cell: ({ row, getValue }) => {
         const v = getValue<number | null>();
         const o = row.original.offer;
-        if (v == null || !o) return <span className="text-gray-500">—</span>;
+        if (v == null || !o) return <BlankCell reason={weeklyBlankReason(row.original.offer, row.original.iskPaid)} />;
         return (
           <CapitalBreakdownPopover
             iskPaid={row.original.iskPaid}
@@ -190,9 +201,9 @@ export default function Plans() {
         }
         return r.proj.weeklyNetProfit;
       },
-      cell: ({ getValue }) => {
+      cell: ({ row, getValue }) => {
         const v = getValue<number | null>();
-        if (v == null) return <span className="text-gray-500">—</span>;
+        if (v == null) return <BlankCell reason={weeklyBlankReason(row.original.offer, row.original.iskPaid)} />;
         return <span className={v >= 0 ? 'text-green-400' : 'text-red-400'}>{fmtIsk(v)}</span>;
       },
     },
@@ -211,9 +222,9 @@ export default function Plans() {
         if (capital == null || profit == null || capital <= 0) return null;
         return (profit / capital) * 100;
       },
-      cell: ({ getValue }) => {
+      cell: ({ row, getValue }) => {
         const v = getValue<number | null>();
-        if (v == null) return <span className="text-gray-500">—</span>;
+        if (v == null) return <BlankCell reason={weeklyBlankReason(row.original.offer, row.original.iskPaid)} />;
         return <span className={v >= 0 ? 'text-green-400' : 'text-red-400'}>{fmtPct(v)}</span>;
       },
     },
@@ -288,7 +299,10 @@ export default function Plans() {
 
   return (
     <div>
-      <h1 className="text-2xl font-bold text-white mb-1">Planning</h1>
+      <div className="flex items-center justify-between gap-4 flex-wrap mb-1">
+        <h1 className="text-2xl font-bold text-white">Planning</h1>
+        <VolumeWindowToggle />
+      </div>
       <p className="text-gray-400 text-sm mb-4">
         Offers you're considering. Weekly projections use your configured market volume %.
       </p>
@@ -327,17 +341,27 @@ export default function Plans() {
             <div key={corpId} className="mb-4">
               {/* ── Corp header bar ── */}
               <div
-                className="flex items-center gap-3 px-3 py-2 bg-gray-800 border border-gray-700 rounded-t cursor-pointer select-none"
-                onClick={() => toggleCollapse(corpId)}
+                className="flex items-center gap-3 px-3 py-2 bg-gray-800 border border-gray-700 rounded-t select-none"
+                onDoubleClick={() => toggleCollapse(corpId)}
+                title="Double-click to expand/collapse"
               >
                 <input
                   type="checkbox"
                   checked={!isExcluded}
-                  onChange={(e) => { e.stopPropagation(); toggleCorp(corpId); }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onChange={() => toggleCorp(corpId)}
                   className="accent-indigo-500"
                   title={isExcluded ? 'Include in totals' : 'Exclude from totals'}
                 />
-                <span className="text-gray-400 text-xs">{isCollapsed ? '▶' : '▼'}</span>
+                <button
+                  type="button"
+                  onClick={() => toggleCollapse(corpId)}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className="text-gray-400 hover:text-white text-xs px-1 cursor-pointer"
+                  title={isCollapsed ? 'Expand' : 'Collapse'}
+                >
+                  {isCollapsed ? '▶' : '▼'}
+                </button>
                 <span className="text-white font-medium">{corpName}</span>
                 <span className="text-gray-500 text-xs">
                   ({corpRows.length} offer{corpRows.length !== 1 ? 's' : ''})
@@ -501,10 +525,10 @@ export default function Plans() {
                       </td>
                       <td className="px-3 py-1.5 text-right text-gray-300">{fmtNum(mat.weeklyQty)}</td>
                       <td className="px-3 py-1.5 text-right text-gray-300">
-                        {avgPrice != null ? fmtIsk(avgPrice) : <span className="text-gray-500">—</span>}
+                        {avgPrice != null ? fmtIsk(avgPrice) : <BlankCell reason={`No sell orders on the market for ${mat.typeName} right now.`} />}
                       </td>
                       <td className={`px-3 py-1.5 text-right ${insufficient ? 'text-yellow-400' : 'text-gray-300'}`}>
-                        {weeklyCost != null ? fmtIsk(weeklyCost) : <span className="text-gray-500">—</span>}
+                        {weeklyCost != null ? fmtIsk(weeklyCost) : <BlankCell reason={`No sell orders on the market for ${mat.typeName} right now.`} />}
                         {insufficient && (
                           <span className="ml-1 text-xs" title={`Only ${fmtNum(depth.quantityFilled)} of ${fmtNum(depth.quantityRequested)} available`}>⚠</span>
                         )}

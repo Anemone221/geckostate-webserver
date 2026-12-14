@@ -1,3 +1,77 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* ── Neon blue theme: global base styles ─────────────────────────────────
+   Palette lives in src/theme/palette.ts. These rules add the parts that
+   class names alone can't: page backdrop, focus glow, scrollbars, selection. */
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    /* Faint blue glow from the top over the deep navy base */
+    background:
+      radial-gradient(ellipse 80% 50% at 50% -10%, rgba(0, 163, 255, 0.12), transparent 70%),
+      theme('colors.void.950');
+    background-attachment: fixed;
+  }
+
+  ::selection {
+    background: rgba(0, 163, 255, 0.4);
+    color: #fff;
+  }
+
+  /* Keyboard focus: neon ring on anything focusable */
+  :focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px theme('colors.neon.400'), 0 0 12px rgba(0, 163, 255, 0.5);
+    border-radius: 4px;
+  }
+
+  /* Text inputs and selects glow when focused (mouse or keyboard) */
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):focus,
+  select:focus,
+  textarea:focus {
+    outline: none;
+    border-color: theme('colors.neon.400');
+    box-shadow: 0 0 0 1px theme('colors.neon.400'), 0 0 10px rgba(0, 163, 255, 0.35);
+  }
+
+  input[type='checkbox'],
+  input[type='radio'],
+  input[type='range'] {
+    accent-color: theme('colors.neon.500');
+  }
+
+  /* Scrollbars (Firefox + Chromium) */
+  * {
+    scrollbar-color: theme('colors.void.600') transparent;
+  }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: theme('colors.void.600');
+    border-radius: 6px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: theme('colors.neon.700'); }
+}
+
+@layer utilities {
+  /* Glowing text for headings / brand marks */
+  .text-glow {
+    text-shadow: 0 0 8px rgba(31, 186, 255, 0.7), 0 0 20px rgba(0, 163, 255, 0.35);
+  }
+}
+
+/* Solid accent buttons and the active nav item pick up a glow automatically */
+.bg-indigo-500, .bg-indigo-600 {
+  box-shadow: 0 0 12px rgba(0, 163, 255, 0.35);
+}
+.hover\:bg-indigo-500:hover, .hover\:bg-indigo-700:hover {
+  box-shadow: 0 0 16px rgba(0, 163, 255, 0.5);
+}

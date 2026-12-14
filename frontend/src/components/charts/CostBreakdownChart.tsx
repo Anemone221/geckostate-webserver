@@ -19,6 +19,7 @@ import {
   ResponsiveContainer,
   type TooltipProps,
 } from 'recharts';
+import { chart } from '../../theme/palette';
 import { useOfferCostHistory } from '../../api/lp';
 
 interface CostBreakdownChartProps {
@@ -101,22 +102,22 @@ export default function CostBreakdownChart({
         data={chartData}
         margin={{ top: 4, right: 8, left: 0, bottom: compact ? 16 : 32 }}
       >
-        <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+        <CartesianGrid strokeDasharray="3 3" stroke={chart.grid} />
         <XAxis
           dataKey="dateLabel"
-          tick={{ fontSize: 10, fill: '#9ca3af' }}
+          tick={{ fontSize: 10, fill: chart.axis }}
           angle={compact ? -30 : -35}
           textAnchor="end"
           interval={compact ? 4 : 2}
         />
         <YAxis
-          tick={{ fontSize: 10, fill: '#9ca3af' }}
+          tick={{ fontSize: 10, fill: chart.axis }}
           tickFormatter={(v: number) => fmt.format(v)}
           width={54}
         />
         <Tooltip content={<CustomTooltip />} />
         <Legend
-          wrapperStyle={{ fontSize: 11, color: '#9ca3af', paddingTop: 4 }}
+          wrapperStyle={{ fontSize: 11, color: chart.axis, paddingTop: 4 }}
           iconSize={8}
         />
 
@@ -126,8 +127,8 @@ export default function CostBreakdownChart({
           dataKey="lpCostIsk"
           name="LP Cost"
           stackId="costs"
-          fill="#4f46e5"
-          stroke="#4f46e5"
+          fill={chart.primary}
+          stroke={chart.primary}
           fillOpacity={0.7}
           strokeWidth={0}
           connectNulls={false}
@@ -137,8 +138,8 @@ export default function CostBreakdownChart({
           dataKey="iskFee"
           name="ISK Fee"
           stackId="costs"
-          fill="#0284c7"
-          stroke="#0284c7"
+          fill={chart.secondary}
+          stroke={chart.secondary}
           fillOpacity={0.7}
           strokeWidth={0}
           connectNulls={false}
@@ -149,8 +150,8 @@ export default function CostBreakdownChart({
             dataKey="requiredItemsCost"
             name="Items Cost"
             stackId="costs"
-            fill="#0d9488"
-            stroke="#0d9488"
+            fill={chart.tertiary}
+            stroke={chart.tertiary}
             fillOpacity={0.7}
             strokeWidth={0}
             connectNulls={false}
@@ -162,8 +163,8 @@ export default function CostBreakdownChart({
             dataKey="mfgCost"
             name="Mfg Cost"
             stackId="costs"
-            fill="#f97316"
-            stroke="#f97316"
+            fill={chart.warm}
+            stroke={chart.warm}
             fillOpacity={0.7}
             strokeWidth={0}
             connectNulls={false}
@@ -175,7 +176,7 @@ export default function CostBreakdownChart({
           type="monotone"
           dataKey="marketRate"
           name="Market Rate"
-          stroke="#4ade80"
+          stroke={chart.positive}
           strokeWidth={2}
           dot={false}
           connectNulls={false}

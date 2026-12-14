@@ -10,6 +10,13 @@ import {
 } from '../api/lp';
 import { useOfferPlans, useUpsertOfferPlan, useDeleteOfferPlan } from '../api/offerPlans';
 import { calcWeekly, fmtIsk, fmtNum } from '../lib/lpCalc';
+import BlankCell from '../components/BlankCell';
+import OtherCostsPopover from '../components/OtherCostsPopover';
+import VolumeWindowToggle from '../components/VolumeWindowToggle';
+import {
+  costBlankReason, marketPriceBlankReason, profitBlankReason,
+  trueProfitBlankReason, weeklyBlankReason, volumeBlankReason,
+} from '../lib/blankReasons';
 
 // ─── Corp picker (/lp) ────────────────────────────────────────────────────────
 
@@ -173,7 +180,7 @@ function OfferTable({ corporationId }: { corporationId: number }) {
       id: 'otherCosts',
       header: () => <ColHeader
         label="Other Costs"
-        tip="Total ISK cost of items you must provide beyond the flat ISK fee. For regular offers this is the cost of required tags or exchange items. For BPC offers this also includes manufacturing materials. Shows — if any required item has no sell orders."
+        tip="Total ISK cost of items you must provide beyond the flat ISK fee. For regular offers this is the cost of required tags or exchange items. For BPC offers this also includes manufacturing materials. Hover a value to see the item-by-item breakdown. Shows — if any required item has no sell orders."
       />,
       accessorFn: (row) => {
         const matCost = row.isBpc ? row.bpcMaterialCost : 0;
@@ -181,18 +188,29 @@ function OfferTable({ corporationId }: { corporationId: number }) {
           ? row.otherCost + matCost
           : null;
       },
-      cell: ({ getValue }) => {
+      cell: ({ row, getValue }) => {
         const v = getValue<number | null>();
-        if (v == null) return <span className="text-gray-500">—</span>;
+        const hasParts = row.original.requiredItems.length > 0 || row.original.isBpc;
+        // Hover breakdown of each required item / BPC materials
+        if (hasParts) {
+          return (
+            <OtherCostsPopover offer={row.original} total={v}>
+              {v == null
+                ? <span className="text-gray-500">—</span>
+                : <span className="text-gray-300">{fmtIsk(v)}</span>}
+            </OtherCostsPopover>
+          );
+        }
+        if (v == null) return <BlankCell reason={costBlankReason(row.original)} />;
         return <span className="text-gray-300">{fmtIsk(v)}</span>;
       },
     },
     {
       accessorKey: 'bestSellPrice',
       header: 'Market Price',
-      cell: ({ getValue }) => {
+      cell: ({ row, getValue }) => {
         const v = getValue<number | null>();
-        if (v == null) return <span className="text-gray-500">—</span>;
+        if (v == null) return <BlankCell reason={marketPriceBlankReason(row.original)} />;
         return <span className="text-gray-200">{fmtIsk(v)}</span>;
       },
     },
@@ -205,7 +223,7 @@ function OfferTable({ corporationId }: { corporationId: number }) {
       cell: ({ row, getValue }) => {
         const v   = getValue<number | null>();
         const mkt = row.original.bestSellPrice;
-        if (v == null) return <span className="text-gray-500">—</span>;
+        if (v == null) return <BlankCell reason={costBlankReason(row.original)} />;
         const color = mkt !== null
           ? (mkt > v ? 'text-green-400' : 'text-red-400')
           : 'text-gray-300';
@@ -219,9 +237,9 @@ function OfferTable({ corporationId }: { corporationId: number }) {
         tip="ISK earned per LP point after selling the output and paying all non-LP costs. Green = earns more per LP than your purchase price (profitable). Red = earns less than you paid per LP (losing money on this offer)."
       />,
       accessorFn: (row) => row.iskPerLp,
-      cell: ({ getValue }) => {
+      cell: ({ row, getValue }) => {
         const v = getValue<number | null>();
-        if (v == null) return <span className="text-gray-500">—</span>;
+        if (v == null) return <BlankCell reason={profitBlankReason(row.original)} />;
         const color = purchasePrice !== null && v > purchasePrice
           ? 'text-green-400'
           : purchasePrice !== null
@@ -237,9 +255,9 @@ function OfferTable({ corporationId }: { corporationId: number }) {
         tip="ISK profit per single redemption after deducting your LP purchase cost. Requires your LP purchase price to be set. Positive = worth doing. Negative = you pay more for the LP than you earn back."
       />,
       accessorFn: (row) => calcWeekly(row, purchasePrice).trueProfit,
-      cell: ({ getValue }) => {
+      cell: ({ row, getValue }) => {
         const v = getValue<number | null>();
-        if (v == null) return <span className="text-gray-500">—</span>;
+        if (v == null) return <BlankCell reason={trueProfitBlankReason(row.original, purchasePrice)} />;
         const color = v >= 0 ? 'text-green-400' : 'text-red-400';
         return <span className={color}>{fmtIsk(v)}</span>;
       },
@@ -251,9 +269,9 @@ function OfferTable({ corporationId }: { corporationId: number }) {
         tip="Maximum weekly ISK profit if you hit your Sell Cap every week. = True Profit per redemption × weekly redemptions needed to reach cap. This is your ceiling — actual earnings depend on how quickly the item sells."
       />,
       accessorFn: (row) => calcWeekly(row, purchasePrice).weeklyNetProfit,
-      cell: ({ getValue }) => {
+      cell: ({ row, getValue }) => {
         const v = getValue<number | null>();
-        if (v == null) return <span className="text-gray-500">—</span>;
+        if (v == null) return <BlankCell reason={weeklyBlankReason(row.original, purchasePrice)} />;
         const color = v >= 0 ? 'text-green-400' : 'text-red-400';
         return <span className={color}>{fmtIsk(v)}</span>;
       },
@@ -262,9 +280,13 @@ function OfferTable({ corporationId }: { corporationId: number }) {
       accessorKey: 'maxWeeklySellUnits',
       header: () => <ColHeader
         label="Sell Cap/wk"
-        tip="Your weekly sell target in units — 5% of the 7-day average market volume. Staying at this level keeps you below the threshold where your listings would start moving the market price against you."
+        tip="Your weekly sell target in units — your Weekly Volume Cap % (default 5%) of the average market volume over the chosen volume window (Volume avg: 30d / 7d / 3d). Staying at this level keeps you below the threshold where your listings would start moving the market price against you."
       />,
-      cell: ({ getValue }) => fmtNum(getValue<number | null>()),
+      cell: ({ row, getValue }) => {
+        const v = getValue<number | null>();
+        if (v == null) return <BlankCell reason={volumeBlankReason(row.original)} />;
+        return fmtNum(v);
+      },
     },
     {
       id: 'runsPerWeek',
@@ -276,9 +298,9 @@ function OfferTable({ corporationId }: { corporationId: number }) {
         row.maxWeeklySellUnits != null && row.quantity > 0
           ? row.maxWeeklySellUnits / row.quantity
           : null,
-      cell: ({ getValue }) => {
+      cell: ({ row, getValue }) => {
         const v = getValue<number | null>();
-        if (v == null) return <span className="text-gray-500">—</span>;
+        if (v == null) return <BlankCell reason={volumeBlankReason(row.original)} />;
         if (v === 0)   return <span className="text-gray-500">0</span>;
         if (v < 1)     return <span className="text-gray-400">&lt;1</span>;
         return <span className="text-gray-300">{fmtNum(Math.round(v))}</span>;
@@ -435,6 +457,11 @@ function OfferTable({ corporationId }: { corporationId: number }) {
               : '+ Set LP balance'}
           </button>
         )}
+
+        {/* Volume averaging window — shared with Planning / Currently Doing */}
+        <div className="ml-auto">
+          <VolumeWindowToggle />
+        </div>
       </div>
 
       {purchasePrice === null && (

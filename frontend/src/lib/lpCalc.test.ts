@@ -36,6 +36,7 @@ function makeOffer(overrides: Partial<LpOffer> = {}): LpOffer {
     bestSellPrice: null, grossSell: null, afterTaxSell: 3_000_000,
     profit: 1_000_000, iskPerLp: null, minSellPrice: null,
     weeklyVolume: null, maxWeeklySellUnits: 10, redemptionsAvailable: null,
+    missingData: { noSellOrders: false, unpricedItems: [], noRecentSales: false, volumeWindowDays: 7 },
     ...overrides,
   };
 }
@@ -69,8 +70,16 @@ describe('calcWeekly', () => {
     expect(calcWeekly(makeOffer(), null)).toEqual(NULL_PROJ);
   });
 
-  it('returns all nulls when the offer has no market data', () => {
-    expect(calcWeekly(makeOffer({ maxWeeklySellUnits: null }), 1500)).toEqual(NULL_PROJ);
+  it('returns all nulls when profit is unknown (missing prices)', () => {
+    expect(calcWeekly(makeOffer({ profit: null, totalCost: null }), 1500)).toEqual(NULL_PROJ);
+  });
+
+  it('keeps true profit when only trading volume is missing', () => {
+    // Per-redemption profit doesn't depend on volume — only the weekly figures do
+    expect(calcWeekly(makeOffer({ maxWeeklySellUnits: null }), 1500)).toEqual({
+      ...NULL_PROJ,
+      trueProfit: 1_000_000,
+    });
   });
 
   it('projects a week of redemptions', () => {

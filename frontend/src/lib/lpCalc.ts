@@ -32,26 +32,30 @@ export interface WeeklyProjection {
  * @param purchasePrice ISK per LP unit (what the user pays to buy LP from third parties)
  */
 export function calcWeekly(offer: LpOffer, purchasePrice: number | null): WeeklyProjection {
-  if (
-    purchasePrice === null ||
-    offer.profit === null ||
-    offer.maxWeeklySellUnits === null ||
-    offer.totalCost === null
-  ) {
-    return {
-      trueProfit:           null,
-      weeklyRedemptions:    null,
-      weeklyLpSpend:        null,
-      weeklyLpPurchaseCost: null,
-      weeklyIskCost:        null,
-      weeklyCapitalNeeded:  null,
-      weeklyNetProfit:      null,
-      weeklyROIPct:         null,
-    };
-  }
+  const empty: WeeklyProjection = {
+    trueProfit:           null,
+    weeklyRedemptions:    null,
+    weeklyLpSpend:        null,
+    weeklyLpPurchaseCost: null,
+    weeklyIskCost:        null,
+    weeklyCapitalNeeded:  null,
+    weeklyNetProfit:      null,
+    weeklyROIPct:         null,
+  };
+
+  // True profit (per redemption) needs a known profit and an LP purchase price.
+  // Without a price, the backend leaves LP cost out of its profit, so showing
+  // it as "true" profit would overstate it.
+  if (purchasePrice === null || offer.profit === null) return empty;
 
   // Backend profit already includes LP purchase cost in totalCost
   const trueProfit = offer.profit;
+
+  // The WEEKLY figures also need trading volume. An item with no recent sales
+  // still has a known per-redemption profit — just no weekly estimate.
+  if (offer.maxWeeklySellUnits === null || offer.totalCost === null) {
+    return { ...empty, trueProfit };
+  }
 
   const weeklyRedemptions    = Math.ceil(offer.maxWeeklySellUnits / offer.quantity);
   const weeklyLpSpend        = weeklyRedemptions * offer.lpCost;

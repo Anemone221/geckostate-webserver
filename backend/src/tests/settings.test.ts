@@ -87,6 +87,26 @@ describe('PUT /api/settings', () => {
     expect(res.status).toBe(400);
   });
 
+  it('defaults volumeWindowDays to 7', async () => {
+    const res = await agent.get('/api/settings');
+    expect(res.body.volumeWindowDays).toBe(7);
+  });
+
+  it('accepts volumeWindowDays of 3, 7 or 30', async () => {
+    for (const days of [3, 30, 7]) {
+      const res = await agent.put('/api/settings').send({ volumeWindowDays: days });
+      expect(res.status).toBe(200);
+      expect(res.body.volumeWindowDays).toBe(days);
+    }
+  });
+
+  it('rejects any other volumeWindowDays', async () => {
+    for (const bad of [5, 0, '3', -7]) {
+      const res = await agent.put('/api/settings').send({ volumeWindowDays: bad });
+      expect(res.status).toBe(400);
+    }
+  });
+
   it('returns 400 when no valid fields provided', async () => {
     const res = await agent
       .put('/api/settings')

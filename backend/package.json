@@ -12,6 +12,8 @@
     "import:history": "tsx src/scripts/import-history.ts",
     "import:sde:prod": "node dist/scripts/import-sde.js",
     "import:history:prod": "node dist/scripts/import-history.js",
+    "sync:lp-offers": "tsx src/scripts/sync-lp-offers.ts",
+    "sync:lp-offers:prod": "node dist/scripts/sync-lp-offers.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage"

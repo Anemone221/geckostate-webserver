@@ -64,3 +64,14 @@ export const RATE_LIMIT_MAX = 500;                     // requests per window pe
 // ─── Session ─────────────────────────────────────────────────────────────────
 
 export const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;  // 1 week
+
+// ─── Volume averaging window ─────────────────────────────────────────────────
+
+/**
+ * How many days of market history the LP analysis averages to estimate daily
+ * trading volume (→ Weekly Volume, Sell Cap/wk). A shorter window reacts faster
+ * to in-game events that suddenly change demand; a longer one smooths out noise.
+ */
+export const VOLUME_WINDOW_OPTIONS = [3, 7, 30] as const;
+export type VolumeWindowDays = typeof VOLUME_WINDOW_OPTIONS[number];
+export const DEFAULT_VOLUME_WINDOW_DAYS: VolumeWindowDays = 7;

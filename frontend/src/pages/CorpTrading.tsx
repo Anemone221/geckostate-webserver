@@ -30,10 +30,19 @@ function Card({
   label,
   value,
   highlight,
+  active,
+  pinned,
+  onHover,
+  onClick,
 }: {
   label: string;
   value: string;
   highlight?: 'green' | 'red' | null;
+  /** When set, the card is interactive: hover previews, click pins. */
+  active?: boolean;
+  pinned?: boolean;
+  onHover?: (hovering: boolean) => void;
+  onClick?: () => void;
 }) {
   const color =
     highlight === 'green'
@@ -41,12 +50,41 @@ function Card({
       : highlight === 'red'
         ? 'text-red-400'
         : 'text-white';
+  const interactive = onClick != null;
   return (
-    <div className="bg-gray-800 rounded p-3 border border-gray-700">
-      <p className="text-xs text-gray-400 mb-1">{label}</p>
+    <div
+      className={[
+        'bg-gray-800 rounded p-3 border transition-colors',
+        active ? 'border-amber-400' : 'border-gray-700',
+        interactive ? 'cursor-pointer hover:border-amber-400/70' : '',
+      ].join(' ')}
+      onMouseEnter={onHover ? () => { onHover(true); } : undefined}
+      onMouseLeave={onHover ? () => { onHover(false); } : undefined}
+      onClick={onClick}
+      title={interactive ? (pinned ? 'Click to clear highlight' : 'Click to highlight the rows behind this total') : undefined}
+    >
+      <p className="text-xs text-gray-400 mb-1">
+        {label}
+        {pinned && <span className="ml-1 text-amber-400">●</span>}
+      </p>
       <p className={`text-lg font-bold ${color}`}>{value}</p>
     </div>
   );
+}
+
+// ─── Withdrawal row highlighting ─────────────────────────────────────────────
+// Mirrors how the backend's getFeeSummary() buckets withdrawal / LP store rows:
+// only entries inside the selected day window, grouped by category.
+
+type HighlightGroup = 'lp_purchase' | 'misc';
+
+const HIGHLIGHT_CATEGORIES: Record<HighlightGroup, WithdrawalCategory[]> = {
+  lp_purchase: ['lp_purchase'],
+  misc: ['investor_payout', 'other'],
+};
+
+function rowCategory(w: { category?: WithdrawalCategory | null; isLpPurchase?: boolean | null }): WithdrawalCategory {
+  return w.category ?? (w.isLpPurchase === false ? 'other' : 'lp_purchase');
 }
 
 // ─── Scope check banner ──────────────────────────────────────────────────────
@@ -255,6 +293,32 @@ function FeeSummaryTab({ division }: { division: number }) {
   const { data: lpBalances } = useLpBalances();
   const { data: lpRates } = useLpRates();
 
+  // Row highlighting: hover a card to preview, click to pin.
+  const [hoveredGroup, setHoveredGroup] = useState<HighlightGroup | null>(null);
+  const [pinnedGroup, setPinnedGroup] = useState<HighlightGroup | null>(null);
+  const activeGroup = hoveredGroup ?? pinnedGroup;
+
+  const togglePinned = (group: HighlightGroup) => {
+    setPinnedGroup((prev) => (prev === group ? null : group));
+    // Make sure the tables are visible when pinning
+    setWithdrawalsOpen(true);
+    setLpPurchasesOpen(true);
+  };
+
+  // Same window the backend uses for the summary totals
+  const windowStartMs = useMemo(() => Date.now() - days * 86_400_000, [days]);
+
+  const isHighlighted = (w: { date: string; category?: WithdrawalCategory | null; isLpPurchase?: boolean | null }) =>
+    activeGroup != null &&
+    HIGHLIGHT_CATEGORIES[activeGroup].includes(rowCategory(w)) &&
+    new Date(w.date).getTime() >= windowStartMs;
+
+  const rowClass = (w: Parameters<typeof isHighlighted>[0]) =>
+    [
+      'border-b border-gray-700/50 last:border-0 transition-colors',
+      isHighlighted(w) ? 'bg-amber-500/15 shadow-[inset_3px_0_0_0_rgb(251,191,36)]' : '',
+    ].join(' ');
+
   const heldAssetsValue = useMemo(() => {
     if (!lpBalances || !lpRates) return 0;
     const rateMap = new Map(lpRates.map((r) => [r.corporationId, r.iskPerLp]));
@@ -299,7 +363,15 @@ function FeeSummaryTab({ division }: { division: number }) {
         <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
           <Card label="Gross Revenue" value={fmtIsk(summary.grossRevenue)} highlight="green" />
           <Card label="Gross Spend" value={fmtIsk(summary.grossSpend)} highlight="red" />
-          <Card label="LP Purchases" value={fmtIsk(summary.lpPurchases)} highlight="red" />
+          <Card
+            label="LP Purchases"
+            value={fmtIsk(summary.lpPurchases)}
+            highlight="red"
+            active={activeGroup === 'lp_purchase'}
+            pinned={pinnedGroup === 'lp_purchase'}
+            onHover={(h) => { setHoveredGroup(h ? 'lp_purchase' : null); }}
+            onClick={() => { togglePinned('lp_purchase'); }}
+          />
 
           <Card label="Net Revenue" value={fmtIsk(summary.netRevenue)} highlight={summary.netRevenue >= 0 ? 'green' : 'red'} />
           <Card label="Broker Fees" value={fmtIsk(summary.totalBrokerFees)} highlight="red" />
@@ -313,7 +385,15 @@ function FeeSummaryTab({ division }: { division: number }) {
 
           <Card label="Held Assets (LP)" value={fmtIsk(heldAssetsValue)} highlight="green" />
           {summary.miscWithdrawals > 0 && (
-            <Card label="Misc Withdrawals" value={fmtIsk(summary.miscWithdrawals)} highlight="red" />
+            <Card
+              label="Misc Withdrawals"
+              value={fmtIsk(summary.miscWithdrawals)}
+              highlight="red"
+              active={activeGroup === 'misc'}
+              pinned={pinnedGroup === 'misc'}
+              onHover={(h) => { setHoveredGroup(h ? 'misc' : null); }}
+              onClick={() => { togglePinned('misc'); }}
+            />
           )}
         </div>
       ) : (
@@ -350,9 +430,9 @@ function FeeSummaryTab({ division }: { division: number }) {
                   </thead>
                   <tbody>
                     {withdrawals.map((w) => {
-                      const cat = w.category ?? (w.isLpPurchase === false ? 'other' : 'lp_purchase');
+                      const cat = rowCategory(w);
                       return (
-                        <tr key={`${w.journalId}-${w.division}`} className="border-b border-gray-700/50 last:border-0">
+                        <tr key={`${w.journalId}-${w.division}`} className={rowClass(w)}>
                           <td className="px-3 py-1.5">
                             <select
                               value={cat}
@@ -439,9 +519,9 @@ function FeeSummaryTab({ division }: { division: number }) {
                   </thead>
                   <tbody>
                     {lpStorePurchases.map((w) => {
-                      const cat = w.category ?? (w.isLpPurchase === false ? 'other' : 'lp_purchase');
+                      const cat = rowCategory(w);
                       return (
-                        <tr key={`${w.journalId}-${w.division}`} className="border-b border-gray-700/50 last:border-0">
+                        <tr key={`${w.journalId}-${w.division}`} className={rowClass(w)}>
                           <td className="px-3 py-1.5">
                             <select
                               value={cat}

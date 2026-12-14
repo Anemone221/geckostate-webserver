@@ -1,7 +1,8 @@
 // settings.routes.ts
 // Per-character calculation settings — GET to read, PUT to update.
 // These are the parameters that vary by character (skills, standings):
-// broker fee, sales tax, volume cap, and logistics cost per m³.
+// broker fee, sales tax, volume cap, logistics cost per m³, and the
+// volume averaging window (3 / 7 / 30 days).
 //
 // Requires authentication — settings are scoped to the logged-in character.
 
@@ -9,8 +10,21 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { Settings } from '../models/settings.model';
 import { AppError } from '../middleware/error.middleware';
 import { requireAuth } from '../middleware/auth.middleware';
+import { DEFAULT_VOLUME_WINDOW_DAYS, VOLUME_WINDOW_OPTIONS } from '../constants';
 
 const router = Router();
+
+// Fields returned to the client
+const SETTINGS_PROJECTION = {
+  brokerFeePct: 1, salesTaxPct: 1, weeklyVolumePct: 1, logisticsCostPerM3: 1, volumeWindowDays: 1,
+};
+
+// Settings documents created before volumeWindowDays existed don't have it —
+// fill in the default so the client always gets a value.
+function withDefaults<T extends { volumeWindowDays?: number } | null>(s: T): T {
+  if (s && s.volumeWindowDays === undefined) s.volumeWindowDays = DEFAULT_VOLUME_WINDOW_DAYS;
+  return s;
+}
 
 // All settings routes require authentication
 router.use(requireAuth);
@@ -28,11 +42,11 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
       {
         new: true,
         upsert: true,
-        projection: { brokerFeePct: 1, salesTaxPct: 1, weeklyVolumePct: 1, logisticsCostPerM3: 1 },
+        projection: SETTINGS_PROJECTION,
       },
     ).lean();
 
-    res.json(settings);
+    res.json(withDefaults(settings));
   } catch (err) {
     next(err);
   }
@@ -57,8 +71,17 @@ router.put('/', async (req: Request, res: Response, next: NextFunction) => {
       }
     }
 
+    // volumeWindowDays is a pick-list, not a free number
+    const windowVal = (req.body as Record<string, unknown>)['volumeWindowDays'];
+    if (windowVal !== undefined) {
+      if (!(VOLUME_WINDOW_OPTIONS as readonly unknown[]).includes(windowVal)) {
+        throw new AppError(400, `volumeWindowDays must be one of: ${VOLUME_WINDOW_OPTIONS.join(', ')}`);
+      }
+      updates['volumeWindowDays'] = windowVal as number;
+    }
+
     if (Object.keys(updates).length === 0) {
-      throw new AppError(400, `No valid fields provided. Allowed: ${allowed.join(', ')}`);
+      throw new AppError(400, `No valid fields provided. Allowed: ${[...allowed, 'volumeWindowDays'].join(', ')}`);
     }
 
     const updated = await Settings.findOneAndUpdate(
@@ -67,12 +90,12 @@ router.put('/', async (req: Request, res: Response, next: NextFunction) => {
       {
         new: true,
         upsert: true,
-        projection: { brokerFeePct: 1, salesTaxPct: 1, weeklyVolumePct: 1, logisticsCostPerM3: 1 },
+        projection: SETTINGS_PROJECTION,
         setDefaultsOnInsert: true,
       },
     ).lean();
 
-    res.json(updated);
+    res.json(withDefaults(updated));
   } catch (err) {
     next(err);
   }

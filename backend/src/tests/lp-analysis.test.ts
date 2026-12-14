@@ -140,6 +140,115 @@ describe('GET /api/lp/:corporationId', () => {
     expect(offer.iskPerLp).toBeNull();
   });
 
+  describe('missingData (explains blank values)', () => {
+    it('reports nothing missing when all data is present', async () => {
+      const res = await agent.get(`/api/lp/${TEST_CORP_ID}`);
+      expect(res.body[0].missingData).toEqual({
+        noSellOrders: false, unpricedItems: [], noRecentSales: false, volumeWindowDays: 7,
+      });
+    });
+
+    it('flags an output item with no sell orders', async () => {
+      const { MarketOrder } = await import('../models/market-order.model');
+      await MarketOrder.deleteMany({ typeId: 100 });
+
+      const res = await agent.get(`/api/lp/${TEST_CORP_ID}`);
+      expect(res.body[0].missingData.noSellOrders).toBe(true);
+    });
+
+    it('names required items that have no sell orders', async () => {
+      // typeId 101 ("Test Required") is required but never gets a sell order
+      const { LpOffer } = await import('../models/lp-offer.model');
+      await LpOffer.updateOne(
+        { corporationId: TEST_CORP_ID, offerId: 9001 },
+        { $set: { requiredItems: [{ typeId: 101, quantity: 2 }] } }
+      );
+
+      const res = await agent.get(`/api/lp/${TEST_CORP_ID}`);
+      expect(res.body[0].otherCost).toBeNull();
+      expect(res.body[0].missingData.unpricedItems).toEqual(['Test Required']);
+    });
+
+    it('flags an output item with no sales in the last 7 days', async () => {
+      const { MarketHistory } = await import('../models/market-history.model');
+      await MarketHistory.deleteMany({ typeId: 100 });
+
+      const res = await agent.get(`/api/lp/${TEST_CORP_ID}`);
+      const offer = res.body[0];
+      expect(offer.maxWeeklySellUnits).toBeNull();
+      expect(offer.missingData.noRecentSales).toBe(true);
+      // Profit doesn't depend on volume, so it's still there
+      expect(offer.profit).not.toBeNull();
+    });
+  });
+
+  describe('volume window (3 / 7 / 30 day average)', () => {
+    // Replace the flat seeded history with a spike: 1000/day for the last 3
+    // days, 100/day for the 27 days before that (like an in-game event).
+    async function seedSpike(): Promise<void> {
+      const { MarketHistory } = await import('../models/market-history.model');
+      await MarketHistory.deleteMany({ typeId: 100 });
+      const rows: Record<string, unknown>[] = [];
+      for (let i = 1; i <= 30; i++) {
+        const date = new Date();
+        date.setUTCHours(0, 0, 0, 0);
+        date.setUTCDate(date.getUTCDate() - i);
+        rows.push({
+          typeId: 100, regionId: 10000002, date,
+          average: 1000, highest: 1200, lowest: 800,
+          volume: i <= 3 ? 1000 : 100, orderCount: 50,
+        });
+      }
+      await MarketHistory.insertMany(rows);
+    }
+
+    async function setWindow(days: number): Promise<void> {
+      const { Settings } = await import('../models/settings.model');
+      await Settings.updateOne({ characterId: TEST_CHARACTER_ID }, { $set: { volumeWindowDays: days } });
+    }
+
+    it('defaults to a 7-day window', async () => {
+      await seedSpike();
+      const res = await agent.get(`/api/lp/${TEST_CORP_ID}`);
+      // (3×1000 + 4×100) / 7 = 485.71/day → ×7 = 3400/week
+      expect(res.body[0].weeklyVolume).toBeCloseTo(3400, 0);
+      expect(res.body[0].missingData.volumeWindowDays).toBe(7);
+    });
+
+    it('uses only the last 3 days when the window is 3', async () => {
+      await seedSpike();
+      await setWindow(3);
+      const res = await agent.get(`/api/lp/${TEST_CORP_ID}`);
+      // 1000/day → 7000/week → sell cap 7000 × 5% = 350
+      expect(res.body[0].weeklyVolume).toBeCloseTo(7000, 0);
+      expect(res.body[0].maxWeeklySellUnits).toBeCloseTo(350, 0);
+      expect(res.body[0].missingData.volumeWindowDays).toBe(3);
+    });
+
+    it('uses all 30 days when the window is 30', async () => {
+      await seedSpike();
+      await setWindow(30);
+      const res = await agent.get(`/api/lp/${TEST_CORP_ID}`);
+      // (3×1000 + 27×100) / 30 = 190/day → 1330/week
+      expect(res.body[0].weeklyVolume).toBeCloseTo(1330, 0);
+    });
+
+    it('flags no recent sales when nothing traded inside a 3-day window', async () => {
+      const { MarketHistory } = await import('../models/market-history.model');
+      await MarketHistory.deleteMany({ typeId: 100 });
+      const old = new Date();
+      old.setUTCHours(0, 0, 0, 0);
+      old.setUTCDate(old.getUTCDate() - 5);
+      await MarketHistory.create({
+        typeId: 100, regionId: 10000002, date: old,
+        average: 1000, highest: 1200, lowest: 800, volume: 500, orderCount: 5,
+      });
+      await setWindow(3);
+      const res = await agent.get(`/api/lp/${TEST_CORP_ID}`);
+      expect(res.body[0].missingData.noRecentSales).toBe(true);
+    });
+  });
+
   it('returns empty array for a corporation with no offers', async () => {
     const { LpOffer } = await import('../models/lp-offer.model');
     await LpOffer.deleteMany({});

@@ -14,8 +14,11 @@ import {
   esiGet,
   esiAuthGetPaginated,
   esiGetPaginatedIfChanged,
+  syncLpOffers,
   resetEsiState,
 } from '../services/esi.service';
+import { LpOffer } from '../models/lp-offer.model';
+import { LpStoreRate } from '../models/lp-store-rate.model';
 import { mapWithConcurrency, singleFlight, isInFlight } from '../utils/concurrency';
 
 // ─── Fake adapter ─────────────────────────────────────────────────────────────
@@ -225,5 +228,47 @@ describe('420 / 429 retry handling', () => {
 
     await expect(esiGet('/thing/')).rejects.toThrow();
     expect(requests).toHaveLength(1);
+  });
+});
+
+// ─── syncLpOffers ─────────────────────────────────────────────────────────────
+
+describe('syncLpOffers', () => {
+  const esiOffer = (offerId: number, typeId: number) => ({
+    offer_id: offerId, type_id: typeId, quantity: 1,
+    lp_cost: 1000, isk_cost: 500_000, required_items: [],
+  });
+
+  it('adds new offers, removes discontinued ones, and leaves failed corps alone', async () => {
+    // Corp 1: has a store. Corp 2: ESI errors (500). Corp 3: no store (404).
+    await LpStoreRate.create([
+      { corporationId: 1, corporationName: 'Store Corp' },
+      { corporationId: 2, corporationName: 'Flaky Corp' },
+      { corporationId: 3, corporationName: 'No Store Corp' },
+    ]);
+    // Already in the DB: offer 10 (still sold), offer 11 (discontinued by CCP),
+    // and an offer for corp 2 (must survive because corp 2's request failed)
+    await LpOffer.create([
+      { corporationId: 1, offerId: 10, typeId: 100, quantity: 1, lpCost: 1, iskCost: 1, requiredItems: [] },
+      { corporationId: 1, offerId: 11, typeId: 101, quantity: 1, lpCost: 1, iskCost: 1, requiredItems: [] },
+      { corporationId: 2, offerId: 20, typeId: 200, quantity: 1, lpCost: 1, iskCost: 1, requiredItems: [] },
+    ]);
+
+    responder = (cfg) => {
+      if (cfg.url?.includes('/loyalty/stores/1/')) {
+        // Store now sells offer 10 (updated LP cost) and a brand-new offer 12
+        return { data: [esiOffer(10, 100), esiOffer(12, 102)], headers: cacheHeaders(300) };
+      }
+      if (cfg.url?.includes('/loyalty/stores/2/')) return { status: 500 };
+      return { status: 404 };
+    };
+
+    const count = await syncLpOffers();
+
+    expect(count).toBe(2);
+    const corp1 = await LpOffer.find({ corporationId: 1 }).sort({ offerId: 1 }).lean();
+    expect(corp1.map((o) => o.offerId)).toEqual([10, 12]);   // 11 removed, 12 added
+    expect(corp1[0]!.lpCost).toBe(1000);                       // 10 updated
+    expect(await LpOffer.countDocuments({ corporationId: 2 })).toBe(1); // untouched
   });
 });

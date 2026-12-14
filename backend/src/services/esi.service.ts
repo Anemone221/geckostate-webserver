@@ -518,6 +518,7 @@ async function doSyncLpOffers(): Promise<number> {
   const corpIds = corps.map((c) => c.corporationId);
 
   let totalOffers = 0;
+  let totalRemoved = 0;
   let corpsWithStores = 0;
 
   // Process in batches of LP_SYNC_BATCH_SIZE to avoid opening too many connections
@@ -573,11 +574,25 @@ async function doSyncLpOffers(): Promise<number> {
           },
         });
       }
+
+      // Remove offers CCP has taken out of this store. Only done for corps
+      // ESI answered successfully (200) — the list we got is authoritative.
+      // Corps that errored or 404'd are left alone, so a temporary ESI problem
+      // can never wipe a store.
+      writeBatch.push({
+        deleteMany: {
+          filter: {
+            corporationId: corpId,
+            offerId: { $nin: offers.map((o) => o.offer_id) },
+          },
+        },
+      });
+      totalOffers += offers.length;
     }
 
     if (writeBatch.length > 0) {
-      await LpOffer.bulkWrite(writeBatch, { ordered: false });
-      totalOffers += writeBatch.length;
+      const res = await LpOffer.bulkWrite(writeBatch, { ordered: false });
+      totalRemoved += res.deletedCount;
     }
 
     // Small pause between batches
@@ -587,7 +602,8 @@ async function doSyncLpOffers(): Promise<number> {
   }
 
   console.log(
-    `[ESI] LP offers synced: ${totalOffers} offers from ${corpsWithStores} corporations.`
+    `[ESI] LP offers synced: ${totalOffers} offers from ${corpsWithStores} corporations` +
+    (totalRemoved > 0 ? `, ${totalRemoved} discontinued offers removed.` : '.')
   );
   return totalOffers;
 }

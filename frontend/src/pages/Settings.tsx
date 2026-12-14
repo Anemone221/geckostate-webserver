@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useSettings, useUpdateSettings, type Settings } from '../api/settings';
+import { useSettings, useUpdateSettings, DEFAULT_VOLUME_WINDOW_DAYS, type Settings } from '../api/settings';
 import { useLpRates, useLpBalances, useUpdateLpRate, useUpdateLpBalance, type LpRate, type LpBalance } from '../api/lp';
 import { FEEDBACK_TIMEOUT_MS } from '../lib/constants';
 
@@ -30,6 +30,7 @@ function GlobalSettingsForm() {
     salesTaxPct:        0.01,
     weeklyVolumePct:    0.05,
     logisticsCostPerM3: 0,
+    volumeWindowDays:   DEFAULT_VOLUME_WINDOW_DAYS,
   });
   const [saved, setSaved] = useState(false);
 
@@ -62,7 +63,7 @@ function GlobalSettingsForm() {
           [
             { key: 'brokerFeePct',       label: 'Broker Fee %',      help: 'e.g. 0.02 for 2%'    },
             { key: 'salesTaxPct',        label: 'Sales Tax %',       help: 'e.g. 0.01 for 1%'    },
-            { key: 'weeklyVolumePct',    label: 'Weekly Volume Cap', help: 'Fraction of 7-day avg volume you can sell weekly (e.g. 0.05 = 5%)' },
+            { key: 'weeklyVolumePct',    label: 'Weekly Volume Cap', help: 'Fraction of average weekly volume you can sell (e.g. 0.05 = 5%). The averaging window (30d / 7d / 3d) is picked on the LP Analysis, Planning and Doing pages.' },
             { key: 'logisticsCostPerM3', label: 'Logistics ISK/m³',  help: 'Freight cost per m³ for shipping items to market' },
           ] as const
         ).map(({ key, label, help }) => (
@@ -109,30 +110,30 @@ function RateRow({ rate }: { rate: LpRate }) {
     setTimeout(() => { setSaved(false); }, FEEDBACK_TIMEOUT_MS);
   }
 
+  // One grid cell: corp name (truncated, full name on hover) | input | save.
   return (
-    <tr className="border-b border-gray-700">
-      <td className="px-4 py-2 text-sm text-gray-200">{rate.corporationName}</td>
-      <td className="px-4 py-2">
-        <input
-          type="number"
-          min="0"
-          value={val}
-          onChange={(e) => { setVal(e.target.value); setSaved(false); }}
-          onKeyDown={(e) => { if (e.key === 'Enter') { void save(); } }}
-          placeholder="ISK/LP"
-          className="w-36 px-2 py-1 text-sm bg-gray-700 border border-gray-600 rounded text-gray-100 focus:outline-none focus:border-indigo-500"
-        />
-      </td>
-      <td className="px-4 py-2">
-        <button
-          onClick={() => { void save(); }}
-          disabled={updateRate.isPending}
-          className="px-3 py-1 text-xs bg-indigo-600 hover:bg-indigo-500 rounded text-white transition-colors disabled:opacity-50"
-        >
-          {updateRate.isPending ? 'Saving…' : saved ? 'Saved ✓' : 'Save'}
-        </button>
-      </td>
-    </tr>
+    <div className="flex items-center gap-2 px-3 py-2 bg-gray-800 border border-gray-700 rounded">
+      <span className="flex-1 min-w-0 truncate text-sm text-gray-200" title={rate.corporationName}>
+        {rate.corporationName}
+      </span>
+      <input
+        type="number"
+        min="0"
+        value={val}
+        onChange={(e) => { setVal(e.target.value); setSaved(false); }}
+        onKeyDown={(e) => { if (e.key === 'Enter') { void save(); } }}
+        placeholder="ISK/LP"
+        aria-label={`ISK/LP for ${rate.corporationName}`}
+        className="w-24 shrink-0 px-2 py-1 text-sm bg-gray-700 border border-gray-600 rounded text-gray-100 focus:outline-none focus:border-indigo-500"
+      />
+      <button
+        onClick={() => { void save(); }}
+        disabled={updateRate.isPending}
+        className="w-16 shrink-0 px-2 py-1 text-xs bg-indigo-600 hover:bg-indigo-500 rounded text-white transition-colors disabled:opacity-50"
+      >
+        {updateRate.isPending ? 'Saving…' : saved ? 'Saved ✓' : 'Save'}
+      </button>
+    </div>
   );
 }
 
@@ -197,22 +198,13 @@ function LpRatesTable() {
     );
   }
 
+  // auto-fill grid: each column is at least 20rem wide, so the browser fits
+  // as many columns as the viewport allows and wraps the rest onto new rows.
   return (
-    <div className="bg-gray-800 rounded border border-gray-700 overflow-hidden max-w-lg">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b border-gray-700">
-            <th className="text-left px-4 py-2 text-gray-400 font-medium">Corporation</th>
-            <th className="text-left px-4 py-2 text-gray-400 font-medium">ISK/LP (what you pay)</th>
-            <th className="px-4 py-2" />
-          </tr>
-        </thead>
-        <tbody>
-          {rates.map((rate) => (
-            <RateRow key={rate.corporationId} rate={rate} />
-          ))}
-        </tbody>
-      </table>
+    <div className="grid gap-2 grid-cols-[repeat(auto-fill,minmax(20rem,1fr))]">
+      {rates.map((rate) => (
+        <RateRow key={rate.corporationId} rate={rate} />
+      ))}
     </div>
   );
 }
@@ -273,7 +265,7 @@ export default function SettingsPage() {
 
       <Section
         title="LP Purchase Rates"
-        description="The ISK/LP price you pay when buying LP from third-party sellers in the player market."
+        description="The ISK/LP price you pay when buying LP from third-party sellers in the player market. Press Enter or Save to store a rate."
       >
         <LpRatesTable />
       </Section>

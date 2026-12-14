@@ -45,6 +45,16 @@ export interface LpOffer {
   weeklyVolume:       number | null;
   maxWeeklySellUnits: number | null;
   redemptionsAvailable: number | null;
+
+  /** Why some values above are null — used to explain blank cells (see lib/blankReasons.ts) */
+  missingData:        LpMissingData;
+}
+
+export interface LpMissingData {
+  noSellOrders:  boolean;    // output item has no sell orders → no revenue
+  unpricedItems: string[];   // required items / BPC materials with no sell orders → no cost
+  noRecentSales: boolean;    // no market history in the volume window → no weekly volume
+  volumeWindowDays: number;  // days of history averaged for volume (3 / 7 / 30)
 }
 
 export interface LpRate {

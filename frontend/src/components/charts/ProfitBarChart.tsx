@@ -8,6 +8,7 @@ import {
   ResponsiveContainer,
   Cell,
 } from 'recharts';
+import { chart } from '../../theme/palette';
 
 interface DataPoint {
   name:  string;
@@ -36,29 +37,29 @@ export default function ProfitBarChart({
   return (
     <ResponsiveContainer width="100%" height={340}>
       <BarChart data={chartData} margin={{ top: 4, right: 16, left: 0, bottom: 56 }}>
-        <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+        <CartesianGrid strokeDasharray="3 3" stroke={chart.grid} />
         <XAxis
           dataKey="name"
-          tick={{ fontSize: 11, fill: '#9ca3af' }}
+          tick={{ fontSize: 11, fill: chart.axis }}
           angle={-35}
           textAnchor="end"
           interval={0}
         />
         <YAxis
-          tick={{ fontSize: 11, fill: '#9ca3af' }}
+          tick={{ fontSize: 11, fill: chart.axis }}
           tickFormatter={(v: number) => fmt.format(v)}
-          label={{ value: label, angle: -90, position: 'insideLeft', fontSize: 11, fill: '#9ca3af', offset: 10 }}
+          label={{ value: label, angle: -90, position: 'insideLeft', fontSize: 11, fill: chart.axis, offset: 10 }}
         />
         <Tooltip
-          contentStyle={{ backgroundColor: '#1f2937', border: '1px solid #374151', borderRadius: 4 }}
-          labelStyle={{ color: '#e5e7eb' }}
+          contentStyle={{ backgroundColor: chart.tooltipBg, border: `1px solid ${chart.tooltipBorder}`, borderRadius: 4 }}
+          labelStyle={{ color: chart.tooltipText }}
           formatter={(v: number) => [v.toLocaleString(), label]}
         />
         <Bar dataKey="value" radius={[3, 3, 0, 0]}>
           {chartData.map((entry, i) => (
             <Cell
               key={i}
-              fill={positive || entry.value >= 0 ? '#4f46e5' : '#dc2626'}
+              fill={positive || entry.value >= 0 ? chart.primary : chart.negative}
             />
           ))}
         </Bar>

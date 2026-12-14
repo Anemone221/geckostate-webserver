@@ -32,7 +32,8 @@
 //   - lp_offers     collection → the offers for the corporation
 //   - blueprints    collection → manufacturing requirements for BPC offers
 //   - market_orders collection → current best prices (populated by esi.service.ts)
-//   - market_history collection → 7-day average volume (for liquidity cap)
+//   - market_history collection → N-day average volume (for liquidity cap);
+//                                   N = settings.volumeWindowDays (3 / 7 / 30)
 //   - item_types    collection → item names and m³ volumes (for logistics)
 //   - settings      collection → broker fee, sales tax, logistics cost
 
@@ -43,6 +44,7 @@ import { MarketHistory } from '../models/market-history.model';
 import { ItemType } from '../models/item-type.model';
 import { LpBalance } from '../models/lp-balance.model';
 import { Settings } from '../models/settings.model';
+import { DEFAULT_VOLUME_WINDOW_DAYS } from '../constants';
 
 // ─── Result types ─────────────────────────────────────────────────────────────
 
@@ -93,6 +95,15 @@ export interface LpOfferResult {
 
   // LP balance info
   redemptionsAvailable: number | null;  // null = no LP balance entered for this corp
+
+  // Why some of the numbers above are null — lets the UI explain blank cells
+  // instead of showing a bare "—".
+  missingData: {
+    noSellOrders:  boolean;    // output item has no sell orders in the region → no revenue
+    unpricedItems: string[];   // required items / BPC materials with no sell orders → no cost
+    noRecentSales: boolean;    // no market history in the volume window → no weekly volume
+    volumeWindowDays: number;  // the window (days) used for the volume average
+  };
 }
 
 // ─── Main export ──────────────────────────────────────────────────────────────
@@ -129,6 +140,7 @@ export async function getLpAnalysis(
   const salesTaxPct = settings?.salesTaxPct ?? 0.018;
   const weeklyVolumePct = settings?.weeklyVolumePct ?? 0.05;
   const logisticsCostPerM3 = settings?.logisticsCostPerM3 ?? 0;
+  const volumeWindowDays = settings?.volumeWindowDays ?? DEFAULT_VOLUME_WINDOW_DAYS;
   const taxRate = brokerFeePct + salesTaxPct;
 
   const currentLp = lpBalance?.currentLp ?? null;
@@ -159,8 +171,13 @@ export async function getLpAnalysis(
   const typeIdArray = Array.from(typeIds);
 
   // ── 5. Batch load prices, volumes, and item info ──
-  const sevenDaysAgo = new Date();
-  sevenDaysAgo.setUTCDate(sevenDaysAgo.getUTCDate() - 7);
+  // Volume window start: UTC midnight N days ago. History rows are dated at
+  // UTC midnight, so this covers the last N whole days (today's row usually
+  // isn't published yet). A short window (3 days) reacts quickly to in-game
+  // events that change demand; a long one (30 days) smooths out noise.
+  const volumeWindowStart = new Date();
+  volumeWindowStart.setUTCHours(0, 0, 0, 0);
+  volumeWindowStart.setUTCDate(volumeWindowStart.getUTCDate() - volumeWindowDays);
 
   const [bestSellOrders, volumeHistory, itemInfos] = await Promise.all([
     // Lowest sell price per typeId in this region (you buy at the lowest ask)
@@ -170,13 +187,13 @@ export async function getLpAnalysis(
       { $group: { _id: '$typeId', lowestSell: { $first: '$price' } } },
     ]),
 
-    // 7-day average daily volume per typeId in this region
+    // Average daily volume per typeId over the volume window in this region
     MarketHistory.aggregate<{ _id: number; avgDailyVolume: number }>([
       {
         $match: {
           regionId,
           typeId: { $in: typeIdArray },
-          date: { $gte: sevenDaysAgo },
+          date: { $gte: volumeWindowStart },
         },
       },
       { $group: { _id: '$typeId', avgDailyVolume: { $avg: '$volume' } } },
@@ -296,6 +313,24 @@ export async function getLpAnalysis(
     const weeklyVolume       = avgDailyVolume !== null ? avgDailyVolume * 7 : null;
     const maxWeeklySellUnits = weeklyVolume   !== null ? weeklyVolume * weeklyVolumePct : null;
 
+    // ── Record what's missing, so the UI can say WHY a value is blank ──
+    const unpricedItems = requiredItems
+      .filter((r) => r.unitPrice === null)
+      .map((r) => r.typeName);
+    if (isBpc && bp) {
+      for (const m of bp.materials) {
+        if (!priceMap.has(m.typeId)) {
+          unpricedItems.push(itemMap.get(m.typeId)?.name ?? `Item ${m.typeId}`);
+        }
+      }
+    }
+    const missingData = {
+      noSellOrders:  outputSellPrice === null,
+      unpricedItems: [...new Set(unpricedItems)],
+      noRecentSales: avgDailyVolume === null,
+      volumeWindowDays,
+    };
+
     // How many full redemptions the user can do with their current LP balance
     const redemptionsAvailable =
       currentLp !== null ? Math.floor(currentLp / offer.lpCost) : null;
@@ -325,6 +360,7 @@ export async function getLpAnalysis(
       weeklyVolume,
       maxWeeklySellUnits,
       redemptionsAvailable,
+      missingData,
     };
   });
 
